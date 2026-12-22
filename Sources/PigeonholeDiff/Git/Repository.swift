@@ -62,12 +62,12 @@ public struct Repository: Sendable {
     /// them when the file is too big to be worth it.
     public func diff(_ file: ChangedFile) async throws -> FileDiff {
         if file.isUntracked { return try untrackedDiff(file.path) }
-        let paths = ["--"] + [file.oldPath, file.path].compactMap { $0 }
+        let paths = ["--"] + [file.oldPath, file.path].compactMap { $0 }.map(Self.literal)
         // A conflict has no single "before" in the index, so show it
         // against the last commit.
         let from = file.status == .conflicted ? ["HEAD"] : file.side == .staged ? ["--cached"] : []
         let files = try await diffs(["diff"] + from, paths: paths)
-        var diff = files.first { $0.path == file.path } ?? files.first ?? FileDiff(path: file.path)
+        var diff = files.first { $0.path == file.path } ?? FileDiff(path: file.path)
         diff.status = file.status
         return diff
     }

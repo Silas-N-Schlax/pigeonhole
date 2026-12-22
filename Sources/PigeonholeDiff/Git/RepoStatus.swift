@@ -25,14 +25,27 @@ public struct ChangedFile: Identifiable, Hashable, Sendable {
     public let status: FileStatus
     public let side: ChangeSide
     public let isUntracked: Bool
+    /// A repo inside this one, whose files are its own business.
+    public let isSubmodule: Bool
+    /// A file that became a link, or the other way round.
+    public let isNewKind: Bool
 
-    public init(path: String, oldPath: String? = nil, status: FileStatus, side: ChangeSide, isUntracked: Bool = false) {
+    public init(
+        path: String, oldPath: String? = nil, status: FileStatus, side: ChangeSide, isUntracked: Bool = false,
+        isSubmodule: Bool = false, isNewKind: Bool = false
+    ) {
         self.path = path
         self.oldPath = oldPath
         self.status = status
         self.side = side
         self.isUntracked = isUntracked
+        self.isSubmodule = isSubmodule
+        self.isNewKind = isNewKind
     }
+
+    /// A patch only carries lines, so for these one change means the file:
+    /// taking the lines out of a deleted file would leave an empty one.
+    public var isAllOrNothing: Bool { isUntracked || isSubmodule || isNewKind || [.added, .deleted, .conflicted].contains(status) }
 
     public var id: String { "\(side.rawValue)|\(path)" }
     public var name: String { FilePath.name(path) }
@@ -52,6 +65,9 @@ public struct RepoStatus: Equatable, Sendable {
     public var upstream: String?
     public var staged: [ChangedFile] = []
     public var work: [ChangedFile] = []
+    /// Untracked repos and worktrees inside this folder. Never listed, and
+    /// never to be added by accident.
+    var nested: [String] = []
 
     public init() {}
 
@@ -85,11 +101,11 @@ public struct RepoStatus: Equatable, Sendable {
             case "1":
                 let parts = field.split(separator: " ", maxSplits: 8).map(String.init)
                 guard parts.count == 9 else { continue }
-                status.add(code: parts[1], path: parts[8], oldPath: nil)
+                status.add(code: parts[1], path: parts[8], oldPath: nil, isSubmodule: parts[2].hasPrefix("S"))
             case "2":
                 let parts = field.split(separator: " ", maxSplits: 9).map(String.init)
                 guard parts.count == 10, index < fields.count else { continue }
-                status.add(code: parts[1], path: parts[9], oldPath: fields[index])
+                status.add(code: parts[1], path: parts[9], oldPath: fields[index], isSubmodule: parts[2].hasPrefix("S"))
                 index += 1
             case "u":
                 let parts = field.split(separator: " ", maxSplits: 10).map(String.init)
@@ -98,7 +114,10 @@ public struct RepoStatus: Equatable, Sendable {
             case "?":
                 let path = String(field.dropFirst(2))
                 // A folder means a nested repo, which isn't ours to add.
-                guard !path.hasSuffix("/") else { continue }
+                guard !path.hasSuffix("/") else {
+                    status.nested.append(String(path.dropLast()))
+                    continue
+                }
                 status.work.append(ChangedFile(path: path, status: .added, side: .work, isUntracked: true))
             default: break
             }
@@ -109,15 +128,15 @@ public struct RepoStatus: Equatable, Sendable {
         return status
     }
 
-    private mutating func add(code: String, path: String, oldPath: String?) {
+    private mutating func add(code: String, path: String, oldPath: String?, isSubmodule: Bool) {
         guard let index = code.first, let tree = code.last else { return }
         if index != "." {
             let was = index == "R" ? oldPath : nil
-            staged.append(ChangedFile(path: path, oldPath: was, status: FileStatus(code: index), side: .staged))
+            staged.append(ChangedFile(path: path, oldPath: was, status: FileStatus(code: index), side: .staged, isSubmodule: isSubmodule, isNewKind: index == "T"))
         }
         if tree != "." {
             let was = tree == "R" ? oldPath : nil
-            work.append(ChangedFile(path: path, oldPath: was, status: FileStatus(code: tree), side: .work))
+            work.append(ChangedFile(path: path, oldPath: was, status: FileStatus(code: tree), side: .work, isSubmodule: isSubmodule, isNewKind: tree == "T"))
         }
     }
 }

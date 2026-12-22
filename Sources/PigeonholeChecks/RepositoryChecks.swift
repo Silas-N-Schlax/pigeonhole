@@ -197,7 +197,7 @@ func repositoryChecks() async {
         try scratch.write("a.txt", "a\n")
         let undoFirst = try await repo.commit("First\n\n# not a comment")
         expect(try scratch.sh("log", "-1", "--format=%B").contains("# not a comment"), "keeps lines that start with #")
-        try await undoFirst()
+        try await undoFirst?()
         var status = try await repo.status()
         expect(status.head == nil && names(status.work) == ["A a.txt"], "back to no commits, and unstaged")
         _ = try await repo.commit("First")
@@ -209,9 +209,9 @@ func repositoryChecks() async {
         let undo = try await repo.commit("Second")
         status = try await repo.status()
         expect(names(status.work) == ["A c.txt"], "only staged went in")
-        try await undo()
+        try await undo?()
         expect(try await repo.status() == before, "same head, same staged")
-        await refuses("moved on") { try await undo() }
+        await refuses("moved on") { try await undo?() }
 
         try scratch.write(".git/hooks/pre-commit", "#!/bin/sh\necho 'Lint failed: a.txt' >&2\nexit 1\n")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scratch.url.appendingPathComponent(".git/hooks/pre-commit").path)
@@ -389,7 +389,7 @@ func repositoryChecks() async {
         expect(found.map(\.changedFiles) == [0, 1], "\(found.map(\.changedFiles))")
         expect(found.map(\.isDefaultBranch) == [true, false], "default")
         let undo = try await Repository(directory: found[1].directory).commit("In the worktree")
-        try await undo()
+        try await undo?()
         let folders = try await Repository(directory: found[1].directory).gitFolders()
         expect(folders.count == 2, "a worktree has two git folders to watch")
     }

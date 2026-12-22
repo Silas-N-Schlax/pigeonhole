@@ -96,8 +96,9 @@ public struct GitRunner: Sendable {
     /// Hooks print pages; the last few lines hold the reason.
     static func summary(of output: Output) -> String {
         let said = output.errors.isEmpty ? output.text : output.errors
+        // Says that the push failed, which hides the line that says why.
         let lines = said.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("hint:") }
+            .filter { !$0.isEmpty && !$0.hasPrefix("hint:") && !$0.hasPrefix("error: failed to push some refs") }
         let blamed = lines.filter { $0.hasPrefix("fatal:") || $0.hasPrefix("error:") }
         let kept = blamed.isEmpty ? Array(lines.suffix(4)) : Array(blamed.prefix(3))
         let text = kept.map { line in

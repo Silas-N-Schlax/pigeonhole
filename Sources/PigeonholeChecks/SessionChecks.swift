@@ -351,4 +351,180 @@ func sessionChecks() async {
             .quote("said\nmore"), .code("x = 1"), .rule,
         ], "\(blocks)")
     }
+
+    await check("discarding never takes what it can't give back") {
+        let (scratch, inner) = (try ScratchRepo(), try ScratchRepo())
+        defer { [scratch, inner].forEach { $0.remove() } }
+        try inner.write("lib.txt", "1\n")
+        try inner.commit("Inner")
+        try scratch.write("thing", "1\n")
+        try scratch.write("d/a.txt", "1\n")
+        try scratch.sh("-c", "protocol.file.allow=always", "submodule", "add", "-q", inner.url.path, "sub")
+        try scratch.commit("Start")
+        func refuses(_ path: String) async -> Bool {
+            guard let file = try? await scratch.repo.status().work.first(where: { $0.path == path }) else { return false }
+            return (try? await scratch.repo.discard([file])) == nil
+        }
+        try scratch.write("sub/lib.txt", "edited\n")
+        expect(await refuses("sub") && scratch.read("sub/lib.txt") == "edited\n", "a submodule is left alone")
+        try FileManager.default.removeItem(at: scratch.url.appendingPathComponent("thing"))
+        try scratch.write("thing/new.txt", "mine\n")
+        expect(await refuses("thing") && scratch.read("thing/new.txt") == "mine\n", "a folder in the way")
+        try FileManager.default.removeItem(at: scratch.url.appendingPathComponent("d"))
+        try scratch.write("d", "mine\n")
+        expect(await refuses("d/a.txt") && scratch.read("d") == "mine\n", "a file in the way")
+        try scratch.write("note", "n\n")
+        let undo = try await scratch.repo.discard([ChangedFile(path: "note", status: .added, side: .work, isUntracked: true)])
+        try scratch.write("note/later.txt", "later\n")
+        expect((try? await undo()) == nil && scratch.read("note/later.txt") == "later\n", "undo won't replace a folder")
+    }
+
+    await check("a discard that fails leaves everything, and two quick ones undo") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", lines(1...4) + lines(1...4))
+        try scratch.write("b.big", "1\n")
+        try scratch.commit("Start")
+        let edited = lines(1...4, changing: [2: "x"]) + lines(1...4, changing: [2: "x"])
+        try scratch.write("a.txt", edited)
+        let window = session(in: scratch)
+        await window.settle()
+        window.perform(.discardFile)
+        window.perform(.discardFile)
+        await window.settle()
+        expect(window.status?.isClean == true, "discarded")
+        window.perform(.undoLast)
+        await window.settle()
+        expect(scratch.read("a.txt") == edited, "the first one's undo survived")
+        window.perform(.undoChange)
+        window.perform(.undoChange)
+        await window.settle()
+        window.perform(.undoLast)
+        await window.settle()
+        expect(scratch.read("a.txt") == edited, "one change at a time too")
+        window.stop()
+        try scratch.write("b.big", "2\n")
+        try scratch.write("u.txt", "u\n")
+        try scratch.write(".git/info/attributes", "*.big filter=bad\n")
+        try scratch.sh("config", "filter.bad.smudge", "false")
+        try scratch.sh("config", "filter.bad.clean", "cat")
+        try scratch.sh("config", "filter.bad.required", "true")
+        let work = try await scratch.repo.status().work
+        expect((try? await scratch.repo.discard(work)) == nil, "the filter fails")
+        expect(scratch.read("b.big") == "2\n" && scratch.read("u.txt") == "u\n" && scratch.read("a.txt") == edited, "all still here")
+    }
+
+    await check("conflicts, detached heads and other branches are left alone") {
+        let origin = try ScratchRepo(bare: true)
+        let scratch = try ScratchRepo(clonedFrom: origin)
+        defer { [origin, scratch].forEach { $0.remove() } }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        expect(await failure { _ = try await scratch.repo.stash(named: "") } == "Nothing to stash", "nothing to stash")
+        try scratch.write("a.txt", "stashed\n")
+        _ = try await scratch.repo.stash(named: "s")
+        try scratch.write("a.txt", "2\n")
+        try scratch.commit("Second")
+        _ = await failure { try await scratch.repo.unstash(try await scratch.repo.stashes()[0], keep: false) }
+        expect(try await scratch.repo.status().hasConflicts, "conflicted")
+        expect(await failure { _ = try await scratch.repo.commit("Oops") } != nil, "won't commit the markers")
+        expect(await failure { try await scratch.repo.stageAll() } != nil, "or stage them all")
+        try scratch.write("a.txt", "2\n")
+        try scratch.sh("add", "a.txt")
+
+        try scratch.sh("checkout", "-q", "HEAD~1")
+        expect(await failure { _ = try await scratch.repo.undoLastCommit() } != nil, "the first commit stays on a detached HEAD")
+        expect(try scratch.sh("rev-parse", "HEAD").count > 10, "and so does the repo")
+        let window = session(in: scratch)
+        await window.settle()
+        expect(window.isDetached && window.branch == "detached HEAD", window.branch)
+        window.perform(.push)
+        await window.settle()
+        expect(window.toast?.isError == true, "nothing to push")
+        expect(try origin.sh("for-each-ref").isEmpty, "nothing pushed")
+        window.stop()
+
+        try scratch.sh("switch", "-q", "main")
+        try scratch.sh("switch", "-q", "-c", "feature")
+        try scratch.write("f.txt", "f\n")
+        try scratch.commit("Feature")
+        let (_, undo) = try await scratch.repo.undoLastCommit()
+        try scratch.sh("switch", "-q", "main")
+        expect(await failure { try await undo() } != nil, "undo won't move another branch")
+    }
+
+    await check("commits: hooks, merges, pushes and repos inside this one") {
+        let origin = try ScratchRepo(bare: true)
+        let scratch = try ScratchRepo(clonedFrom: origin)
+        defer { [origin, scratch].forEach { $0.remove() } }
+        expect(await failure { _ = try await scratch.repo.stash(named: "") }?.contains("first commit") == true, "no stash yet")
+        try scratch.write("a.txt", "1\n")
+        try scratch.write("skip.txt", "1\n")
+        try scratch.write(":colon", "1\n")
+        try scratch.write("colon", "1\n")
+        try scratch.commit("Start")
+        try scratch.write(":colon", "2\n")
+        let colon = try await scratch.repo.diff(try await scratch.repo.status().work[0])
+        expect(colon.path == ":colon" && colon.changes.count == 1, colon.path)
+        try scratch.sh("worktree", "add", "-q", "inner/wt")
+        try scratch.sh("update-index", "--skip-worktree", "skip.txt")
+        try scratch.write("skip.txt", "mine\n")
+
+        func hook(_ name: String, _ body: String) throws {
+            try scratch.write(".git/hooks/\(name)", "#!/bin/sh\n\(body)\n")
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scratch.url.appendingPathComponent(".git/hooks/\(name)").path)
+        }
+        func skips() throws -> Bool { try scratch.sh("ls-files", "-v", "skip.txt").hasPrefix("S") }
+        try hook("pre-commit", "exit 1")
+        expect(await failure { _ = try await scratch.repo.commit("No") } != nil, "the hook says no")
+        expect(try skips(), "skip-worktree kept")
+        expect(try await scratch.repo.status().staged.isEmpty, "nothing left staged")
+        try hook("pre-commit", "exit 0")
+        let undo = try await scratch.repo.commit("Second")
+        expect(try scratch.sh("show", "--name-only", "--format=", "HEAD") == ":colon\n", "only what was listed")
+        try await undo?()
+        expect(try skips(), "kept through undo too")
+        let again = try await scratch.repo.commit("Second")
+        try hook("pre-push", "echo lint failed >&2; exit 1")
+        expect(await failure { try await scratch.repo.push(branch: "main") } == "lint failed", "says why")
+        try hook("pre-push", "exit 0")
+        try await scratch.repo.push(branch: "main")
+        expect(await failure { try await again?() }?.contains("pushed") == true, "no undo once it's pushed")
+
+        try scratch.sh("switch", "-q", "-c", "side", "HEAD~1")
+        try scratch.write("s.txt", "s\n")
+        try scratch.sh("add", "s.txt")
+        try scratch.sh("commit", "-q", "-m", "Side")
+        try scratch.sh("merge", "-q", "--no-commit", "main")
+        expect(try await scratch.repo.commit("Merge").map { _ in 1 } == nil, "a merge has no undo")
+        expect(try scratch.sh("log", "-1", "--format=%P").split(separator: " ").count == 2, "and keeps both parents")
+    }
+
+    await check("one change of a deleted file or a link is the whole file") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.write("b.txt", "1\n")
+        try scratch.commit("Start")
+        for name in ["a.txt", "b.txt"] { try FileManager.default.removeItem(at: scratch.url.appendingPathComponent(name)) }
+        try FileManager.default.createSymbolicLink(atPath: scratch.url.appendingPathComponent("b.txt").path, withDestinationPath: "a.txt")
+        let window = session(in: scratch)
+        await window.settle()
+        window.perform(.stageChange)
+        await window.settle()
+        window.perform(.stageChange)
+        await window.settle()
+        expect(try scratch.sh("diff", "--cached", "--name-status") == "D\ta.txt\nT\tb.txt\n", try scratch.sh("status", "--short"))
+        window.selectedFile = "staged|a.txt"
+        await window.settle()
+        window.perform(.stageChange)
+        await window.settle()
+        expect(window.staged.map(\.path) == ["b.txt"] && window.work.first?.status == .deleted, "and back")
+        window.stop()
+    }
+}
+
+private func failure(_ work: () async throws -> Void) async -> String? {
+    do { try await work() } catch { return error.localizedDescription }
+    return nil
 }

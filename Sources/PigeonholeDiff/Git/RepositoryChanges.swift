@@ -16,7 +16,10 @@ extension Repository {
     }
 
     public func stageAll() async throws {
-        try await git.run(["add", "-A"])
+        let status = try await status()
+        guard !status.hasConflicts else { throw GitFailure("Sort out the conflicts, then stage those files one by one") }
+        // Plain "add -A" would also take in the repos the list leaves out.
+        try await git.run(["add", "-A", "--", ":/"] + status.nested.map { ":(top,exclude,literal)" + $0 })
     }
 
     public func unstage(_ file: ChangedFile) async throws {
@@ -62,16 +65,41 @@ extension Repository {
         guard !files.contains(where: { $0.status == .conflicted }) else {
             throw GitFailure("Finish the conflict before discarding.")
         }
+        let files = files.filter { !$0.isSubmodule }
+        guard !files.isEmpty else { throw GitFailure("That’s a repo of its own, so discard its changes from there.") }
+        let tracked = files.filter { !$0.isUntracked }.map(\.path)
+        for path in tracked { try checkRoom(for: path) }
         let paths = files.flatMap { [$0.path, $0.oldPath].compactMap { $0 } }
         let before = try snapshot(paths)
-        for file in files where file.isUntracked {
-            try FileManager.default.removeItem(at: directory.appendingPathComponent(file.path))
-        }
-        let tracked = files.filter { !$0.isUntracked }.map(\.path)
-        if !tracked.isEmpty {
-            try await git.run(["checkout-index", "-f", "-q", "-z", "--stdin"], input: Data(tracked.joined(separator: "\0").utf8))
+        do {
+            if !tracked.isEmpty {
+                try await git.run(["checkout-index", "-f", "-q", "-z", "--stdin"], input: Data(tracked.joined(separator: "\0").utf8))
+            }
+            for file in files where file.isUntracked {
+                try FileManager.default.removeItem(at: directory.appendingPathComponent(file.path))
+            }
+        } catch {
+            // Stopping halfway would leave no way back.
+            for (path, file) in before { try? file.write(to: directory.appendingPathComponent(path)) }
+            throw error
         }
         return restore(before, unlessChangedFrom: try snapshot(paths))
+    }
+
+    /// Git clears whatever is in the way of a file it brings back, which
+    /// could be work it isn't tracking.
+    private func checkRoom(for path: String) throws {
+        var parts = path.split(separator: "/").map(String.init)
+        var isParent = false
+        while !parts.isEmpty {
+            let place = parts.joined(separator: "/")
+            let now = try FileSnapshot(directory.appendingPathComponent(place))
+            if isParent ? now != .missing && now != .folder : now == .folder {
+                throw GitFailure("“\(place)” is now a \(isParent ? "file" : "folder"). Move it out of the way first.")
+            }
+            parts.removeLast()
+            isParent = true
+        }
     }
 
     public func discard(_ change: Change, of file: FileDiff) async throws -> Undo {
@@ -95,16 +123,21 @@ extension Repository {
 
     // MARK: - Committing
 
-    /// Commits what's staged, or everything when nothing is.
-    public func commit(_ message: String) async throws -> Undo {
-        let was = try await position()
+    /// Commits what's staged, or everything when nothing is. Finishing a
+    /// merge has no undo: git forgets what was being merged.
+    public func commit(_ message: String) async throws -> Undo? {
+        let status = try await status()
+        guard !status.hasConflicts else { throw GitFailure("Sort out the conflicts and stage those files first") }
+        let (was, isMerging) = (try await position(), try await isMerging())
+        let takesAll = status.staged.isEmpty && !isMerging
         do {
-            if try await status().staged.isEmpty, try await !isMerging() { try await stageAll() }
+            if takesAll { try await stageAll() }
             try await git.run(["commit", "-q", "-F", "-"], input: Data(message.utf8))
         } catch {
-            try? await putBack(was.index)
+            if takesAll { try? await putBack(was) }
             throw error
         }
+        if isMerging { return nil }
         return try await undo(to: was)
     }
 
@@ -127,11 +160,13 @@ extension Repository {
     public func undoLastCommit() async throws -> (message: String, undo: Undo) {
         try await checkRewritable()
         let was = try await position()
-        guard was.index != nil else { throw GitFailure("Finish the conflict first") }
+        guard was.tree != nil else { throw GitFailure("Finish the conflict first") }
         let message = try await git.run(["log", "-1", "--format=%B", "HEAD"]).line
         let parents = try await git.run(["log", "-1", "--format=%P", "HEAD"]).line.split(separator: " ")
         guard parents.count < 2 else { throw GitFailure("The last commit is a merge, so it can’t be undone here") }
         if parents.isEmpty {
+            // Deleting HEAD itself would leave no repo at all.
+            guard was.branch != nil else { throw GitFailure("No branch is checked out, so the first commit has to stay") }
             try await git.run(["update-ref", "-d", "HEAD", was.head ?? ""])
         } else {
             try await git.run(["reset", "-q", "--soft", "HEAD~1"])
@@ -144,8 +179,11 @@ extension Repository {
     private func checkRewritable() async throws {
         guard try await head() != nil else { throw GitFailure("There’s no commit yet") }
         guard try await !isMerging() else { throw GitFailure("Finish the merge or rebase first") }
-        let remotes = try await git.run(["for-each-ref", "--count=1", "--contains", "HEAD", "refs/remotes"]).line
-        guard remotes.isEmpty else { throw GitFailure("The last commit is already pushed") }
+        guard try await !isPushed("HEAD") else { throw GitFailure("The last commit is already pushed") }
+    }
+
+    private func isPushed(_ commit: String) async throws -> Bool {
+        try await !git.run(["for-each-ref", "--count=1", "--contains", commit, "refs/remotes"]).line.isEmpty
     }
 
     func isMerging() async throws -> Bool {
@@ -162,20 +200,45 @@ extension Repository {
     }
 
     private struct Position: Sendable {
+        /// Nil while HEAD is detached.
+        let branch: String?
         let head: String?
         /// The staged files as a tree. Nil mid-conflict, when git can't
         /// write one.
-        let index: String?
+        let tree: String?
+        /// The index file itself, which also holds flags a tree doesn't.
+        let index: Data?
     }
 
     private func position() async throws -> Position {
         let tree = try await git.attempt(["write-tree"])
-        return Position(head: try await head(), index: tree.status == 0 ? tree.line : nil)
+        let branch = try await git.attempt(["symbolic-ref", "-q", "HEAD"])
+        return Position(
+            branch: branch.status == 0 ? branch.line : nil, head: try await head(),
+            tree: tree.status == 0 ? tree.line : nil, index: try? Data(contentsOf: try await indexFile())
+        )
     }
 
-    private func putBack(_ index: String?) async throws {
-        guard let index else { return }
-        try await git.run(["read-tree", index])
+    private func indexFile() async throws -> URL {
+        URL(fileURLWithPath: try await git.run(["rev-parse", "--path-format=absolute", "--git-path", "index"]).line)
+    }
+
+    private func putBack(_ was: Position) async throws {
+        guard was.tree != nil else { return }
+        if let index = was.index {
+            // The way git does it, so a git running elsewhere waits its turn.
+            let file = try await indexFile()
+            let lock = file.appendingPathExtension("lock")
+            do { try index.write(to: lock, options: .withoutOverwriting) } catch {
+                throw GitFailure("Another git command is running. Try again.")
+            }
+            guard rename(lock.path, file.path) == 0 else {
+                try? FileManager.default.removeItem(at: lock)
+                throw GitFailure("Couldn’t put the staged files back")
+            }
+        } else {
+            try await git.run(["read-tree", "--empty"])
+        }
         _ = try await git.attempt(["update-index", "-q", "--refresh"])
     }
 
@@ -185,8 +248,11 @@ extension Repository {
         let now = try await position()
         return Undo {
             let current = try await position()
-            guard current.head == now.head, current.index == now.index else {
+            guard current.branch == now.branch, current.head == now.head, current.tree == now.tree else {
                 throw GitFailure("The branch has moved on, so that can’t be undone")
+            }
+            if let head = now.head, try await !isAncestor(head, of: was.head), try await isPushed(head) {
+                throw GitFailure("That commit is already pushed, so it can’t be undone")
             }
             if let head = was.head {
                 // An empty old value would mean "must not exist yet".
@@ -195,13 +261,19 @@ extension Repository {
             } else if let head = now.head {
                 try await git.run(["update-ref", "-d", "HEAD", head])
             }
-            try await putBack(was.index)
+            try await putBack(was)
         }
+    }
+
+    private func isAncestor(_ commit: String, of other: String?) async throws -> Bool {
+        guard let other else { return false }
+        return try await git.attempt(["merge-base", "--is-ancestor", commit, other]).status == 0
     }
 
     // MARK: - Stashing
 
     public func stash(named name: String) async throws -> Undo {
+        guard try await head() != nil else { throw GitFailure("Stashing needs a first commit to go back to") }
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let before = try await stashes().first?.id
         try await git.run(["stash", "push", "-q", "--include-untracked"] + (label.isEmpty ? [] : ["-m", label]))
@@ -247,11 +319,13 @@ extension Repository {
     /// push there by accident. Never forces.
     public func push(branch: String) async throws {
         let remote = await remoteBranch(for: branch)?.remote ?? "origin"
-        do {
-            try await git.run(["push", "-q", "-u", remote, "refs/heads/\(branch):refs/heads/\(branch)"])
-        } catch let failure as GitFailure where failure.message.contains("rejected") || failure.message.contains("failed to push") {
+        let output = try await git.attempt(["push", "-q", "-u", remote, "refs/heads/\(branch):refs/heads/\(branch)"])
+        guard output.status != 0 else { return }
+        // Hooks and branch rules refuse pushes too, for their own reasons.
+        if ["non-fast-forward", "fetch first"].contains(where: output.errors.contains) {
             throw GitFailure("GitHub has commits you don’t. Pull first, then push.")
         }
+        throw GitFailure(GitRunner.summary(of: output))
     }
 
     public func pull(branch: String) async throws {
@@ -260,19 +334,20 @@ extension Repository {
         let rebase = try await git.attempt(["config", "pull.rebase"]).status == 0
         let fastForward = try await git.attempt(["config", "pull.ff"]).status == 0
         let output = try await git.attempt(["pull", "-q"] + (rebase || fastForward ? [] : ["--no-rebase"]) + [remote, branch])
-        guard output.status != 0 else { return }
+        // Even a pull that worked can conflict, bringing back an autostash.
         if try await status().hasConflicts { throw GitFailure("Pulled, with conflicts to sort out") }
+        guard output.status != 0 else { return }
         throw GitFailure(GitRunner.summary(of: output))
     }
 
     /// Git reads `*` and `[` in a path as a pattern unless told not to.
-    private static func literal(_ path: String) -> String { ":(top,literal)" + path }
+    static func literal(_ path: String) -> String { ":(top,literal)" + path }
 }
 
 /// A file as it was: its bytes and permissions, where a link pointed, or
-/// that it wasn't there.
+/// that it wasn't there. A folder is only noted, never kept or replaced.
 enum FileSnapshot: Equatable, Sendable {
-    case missing
+    case missing, folder
     case file(Data, permissions: Int)
     case link(String)
 
@@ -282,21 +357,33 @@ enum FileSnapshot: Equatable, Sendable {
             self = .link(target)
             return
         }
-        guard let attributes = try? files.attributesOfItem(atPath: url.path),
-              attributes[.type] as? FileAttributeType == .typeRegular else {
+        guard let attributes = try? files.attributesOfItem(atPath: url.path) else {
             self = .missing
             return
+        }
+        switch attributes[.type] as? FileAttributeType {
+        case .typeRegular: break
+        case .typeDirectory:
+            self = .folder
+            return
+        default: throw GitFailure("“\(url.lastPathComponent)” isn’t an ordinary file")
         }
         self = .file(try Data(contentsOf: url), permissions: attributes[.posixPermissions] as? Int ?? 0o644)
     }
 
     func write(to url: URL) throws {
         let files = FileManager.default
-        if (try? files.attributesOfItem(atPath: url.path)) != nil { try files.removeItem(at: url) }
+        guard self != .folder else { return }
+        if let there = try? files.attributesOfItem(atPath: url.path) {
+            guard there[.type] as? FileAttributeType != .typeDirectory else {
+                throw GitFailure("“\(url.lastPathComponent)” is a folder now, so it was left alone")
+            }
+            try files.removeItem(at: url)
+        }
         guard self != .missing else { return }
         try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         switch self {
-        case .missing: break
+        case .missing, .folder: break
         case .file(let data, let permissions):
             try data.write(to: url)
             try files.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)

@@ -117,7 +117,10 @@ public final class DiffSession: Identifiable {
     }
 
     /// The branch that's out right now, which a terminal may have switched.
-    public var branch: String { target.isEditable ? status?.branch ?? target.branch : target.branch }
+    public var branch: String { isDetached ? "detached HEAD" : target.isEditable ? status?.branch ?? target.branch : target.branch }
+
+    /// A commit is checked out instead of a branch.
+    var isDetached: Bool { target.isEditable && status != nil && status?.branch == nil }
 
     var pullRequest: PullRequest? {
         if branch == target.branch, let known = target.pullRequest { return known }
@@ -181,7 +184,6 @@ public final class DiffSession: Identifiable {
         }
         do {
             let fresh = target.isEditable ? try await repository.status() : nil
-            let branch = fresh?.branch ?? target.branch
             let ref = target.isEditable ? "HEAD" : await repository.reference(for: target.branch)
             let base = await repository.baseRef(named: details?.base)
             let fork = base == nil ? nil : await repository.mergeBase(base!, ref)
@@ -202,7 +204,7 @@ public final class DiffSession: Identifiable {
                 let old = status
                 status = fresh
                 keepSelection(from: old)
-                if old != nil, old?.fileCount != fresh?.fileCount || old?.branch != branch { services.didChange() }
+                if old != nil, old?.fileCount != fresh?.fileCount || old?.branch != fresh?.branch { services.didChange() }
             }
             keepPick()
             hasLoaded = true

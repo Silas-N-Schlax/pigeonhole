@@ -119,9 +119,9 @@ extension DiffSession {
     }
 
     func toggle(_ ref: ChangeRef) {
-        guard let repository, let (file, diff, change) = resolve(ref) else { return }
-        // Part of a new or conflicted file isn't something git can take.
-        if file.isUntracked || file.status == .conflicted { return toggle(file) }
+        // A second press before the first lands would hit the wrong lines.
+        guard !isBusy, let repository, let (file, diff, change) = resolve(ref) else { return }
+        if file.isAllOrNothing { return toggle(file) }
         enqueue {
             file.side == .staged ? try await repository.unstage(change, of: diff) : try await repository.stage(change, of: diff)
         }
@@ -130,7 +130,7 @@ extension DiffSession {
     // MARK: - Discarding
 
     func discard(_ files: [ChangedFile]) {
-        guard let repository, target.isEditable, !files.isEmpty else { return }
+        guard !isBusy, let repository, target.isEditable, !files.isEmpty else { return }
         enqueue { [weak self] in
             let undo = try await repository.discard(files)
             let what = files.count == 1 ? files[0].name : plural(files.count, "file")
@@ -139,8 +139,8 @@ extension DiffSession {
     }
 
     func discard(_ ref: ChangeRef) {
-        guard let repository, let (file, diff, change) = resolve(ref), file.side == .work else { return }
-        if file.isUntracked || file.status == .conflicted { return discard([file]) }
+        guard !isBusy, let repository, let (file, diff, change) = resolve(ref), file.side == .work else { return }
+        if file.isAllOrNothing { return discard([file]) }
         enqueue { [weak self] in
             let undo = try await repository.discard(change, of: diff)
             self?.show("Undid a change in \(file.name)", undo: undo.callAsFunction)
@@ -179,10 +179,11 @@ extension DiffSession {
         enqueue { [weak self] in
             let undo = try await repository.commit(text)
             self?.message = ""
-            self?.show("Committed to \(branch)") {
+            self?.lastUndo = nil
+            self?.show("Committed to \(branch)", undo: undo.map { undo in {
                 try await undo()
                 if self?.message.isEmpty == true { self?.message = text }
-            }
+            } })
             self?.services.didChange()
         }
     }
@@ -215,10 +216,18 @@ extension DiffSession {
 
     // MARK: - Syncing
 
+    /// The branch to sync. A detached HEAD has none, and falling back to
+    /// the one the window opened on would push commits you can't see.
+    private func branchToSync() -> String? {
+        guard target.isEditable, !isBusy else { return nil }
+        if isDetached { show(GitFailure("No branch is checked out, so there’s nothing to sync")) }
+        return isDetached ? nil : branch
+    }
+
     func push() {
-        guard let repository, target.isEditable, !isBusy else { return }
+        guard let repository, let branch = branchToSync() else { return }
         guard !sync.outgoing.isEmpty || !sync.isPublished else { return show("Nothing to push") }
-        let (count, branch) = (sync.outgoing.count, branch)
+        let count = sync.outgoing.count
         enqueue { [weak self] in
             try await repository.push(branch: branch)
             self?.isSyncOpen = false
@@ -230,8 +239,7 @@ extension DiffSession {
     }
 
     func pull() {
-        guard let repository, target.isEditable, !isBusy else { return }
-        let branch = branch
+        guard let repository, let branch = branchToSync() else { return }
         enqueue { [weak self] in
             try await repository.pull(branch: branch)
             self?.isSyncOpen = false
@@ -241,14 +249,15 @@ extension DiffSession {
     }
 
     func pullThenPush() {
-        pull()
-        guard let repository else { return }
-        let branch = branch
+        guard let repository, let branch = branchToSync() else { return }
         enqueue { [weak self] in
-            guard let self, self.toast?.isError != true else { return }
+            try await repository.pull(branch: branch)
+            self?.lastUndo = nil
             try await repository.push(branch: branch)
-            self.show("Pulled, then pushed")
-            self.services.didChange()
+            self?.isSyncOpen = false
+            self?.show("Pulled, then pushed")
+            self?.services.didChange()
+            await self?.loadDetails()
         }
     }
 

@@ -48,7 +48,10 @@ extension DiffSession {
         isSyncOpen = false
         focusedThread = nil
         self.overlay = self.overlay == overlay ? nil : overlay
+        menu = GoToMenu()
+        (isMergeMenuOpen, isConfirmingMerge) = (false, false)
         if self.overlay == .pullRequest { Task { await loadDetails() } }
+        if self.overlay == .stashes { select(stashes.first) }
     }
 
     func show(_ tab: DiffTab) {
@@ -250,6 +253,42 @@ extension DiffSession {
     }
 
     // MARK: - Stashes
+
+    var stash: Stash? { stashes.first { $0.id == selectedStash } }
+
+    func select(_ stash: Stash?) {
+        selectedStash = stash?.id
+        stashTask?.cancel()
+        guard let stash, let repository else {
+            stashPane = DiffPaneModel()
+            return
+        }
+        stashTask = Task { [weak self] in
+            do {
+                let files = try await repository.diff(of: stash)
+                guard let self, !Task.isCancelled else { return }
+                var pane = DiffPaneModel()
+                pane.key = stash.id
+                pane.files = files
+                pane.layout.showsHeaders = true
+                pane.rows = pane.layout.rows(for: files)
+                pane.version = self.stashPane.version + 1
+                self.stashPane = pane
+                for file in files {
+                    let styles = await self.services.highlighter.styles(for: file, isDark: self.services.isDark())
+                    guard !Task.isCancelled else { return }
+                    self.stashPane.styles[file.path] = styles
+                    self.stashPane.version += 1
+                }
+            } catch { self?.show(error) }
+        }
+    }
+
+    func moveStash(by step: Int) {
+        guard !stashes.isEmpty else { return }
+        let index = stashes.firstIndex { $0.id == selectedStash } ?? 0
+        select(stashes[max(0, min(stashes.count - 1, index + step))])
+    }
 
     func stash(named name: String) {
         guard let repository, target.isEditable else { return }

@@ -20,7 +20,7 @@ struct DiffPaneModel {
     var isLoading = false
 
     struct Reveal: Equatable {
-        enum Place: Equatable { case change(ChangeRef), file(Int) }
+        enum Place: Equatable { case top, change(ChangeRef), file(Int) }
 
         let place: Place
         let id: Int
@@ -87,7 +87,10 @@ extension DiffSession {
                 pane.current = changes.last { $0.file == current.file && $0.change < current.change } ?? changes.first
             }
             if pane.current == nil { pane.current = changes.first }
-            if isNew, let current = pane.current, tab == .changes { pane.show(.change(current)) }
+            if isNew {
+                // Something asked for in the last file mustn't move this one.
+                if tab == .changes, let current = pane.current { pane.show(.change(current)) } else { pane.show(.top) }
+            }
             await color(files)
         } catch {
             guard !Task.isCancelled else { return }

@@ -57,7 +57,7 @@ private func details(
 private func session(_ target: DiffTarget, github: DiffGitHub = DiffGitHub(), pr: PullRequest? = nil) -> DiffSession {
     let defaults = UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!
     return DiffSession(target: target, settings: DiffSettings(defaults), services: DiffServices(
-        client: { github }, pullRequest: { _ in pr }, places: { [] }, didChange: {}, openWindow: { _ in }, openSettings: {},
+        client: { github }, pullRequest: { _ in pr }, places: { [] }, viewer: { Person(login: "sam") }, didChange: {}, openWindow: { _ in }, openSettings: {},
         isDark: { true }, highlighter: SyntaxHighlighter(nil), openURL: { _ in }
     ))
 }
@@ -297,5 +297,58 @@ func sessionChecks() async {
         expect(KeyCombo(keyCode: 125, modifiers: [.command, .numericPad, .function], characters: "\u{F701}") == KeyCombo("⌘↓"), "arrows")
         expect(KeyCombo(keyCode: 15, modifiers: [.command, .option], characters: "r") == KeyCombo("⌥⌘R"), "option")
         expect(KeyCombo(keyCode: 53, modifiers: [], characters: "\u{1B}") == nil, "escape isn't yours to bind")
+    }
+
+    await check("keys: the same one closes what it opened, and text boxes keep theirs") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.write("a.txt", "2\n")
+        let window = session(in: scratch)
+        await window.settle()
+        @MainActor func press(_ key: String, typing: Bool = false) -> Bool { window.handle(KeyCombo(key), isTyping: typing) }
+        for (key, overlay) in [("⌘K", DiffOverlay.goTo), ("⌥⌘S", .stashes), ("?", .shortcuts)] {
+            expect(press(key) && window.overlay == overlay, "\(key) opens")
+            expect(press(key, typing: key != "?") && window.overlay == nil, "\(key) closes")
+        }
+        expect(!press("E", typing: true) && !press("Space", typing: true) && !press("↓", typing: true), "letters are for typing")
+        expect(!press("⌘Z", typing: true) && !press("⌘⌫", typing: true), "so are undo and delete")
+        _ = press("⌘K")
+        window.menu.query = "side by"
+        expect(window.menuRows.map(\.title) == ["Side by side"], "\(window.menuRows.map(\.title))")
+        let wasSplit = window.settings.isSplit
+        expect(press("↩", typing: true) && window.overlay == nil && window.settings.isSplit != wasSplit, "return runs it")
+        _ = press("⌥⌘S")
+        expect(!press("⌘⌫") && window.overlay == .stashes, "no discarding behind a sheet")
+        expect(window.handle(nil, isEscape: true) && window.overlay == nil, "escape closes")
+        expect(!window.handle(nil, isEscape: true), "then has nothing to do")
+        expect(press("Space"), "space stages")
+        await window.settle()
+        expect(window.staged.count == 1, "staged")
+        window.settings.setShortcut(KeyCombo("⌘K"), for: .stageFile)
+        expect(press("⌘K") && window.overlay == nil, "a changed key does its new job")
+        await window.settle()
+        expect(window.staged.isEmpty, "unstaged")
+        expect(press("⌘S") && window.overlay == .goTo, "and the other took its old one")
+        window.stop()
+    }
+
+    check("formatting a comment, and reading one") {
+        func press(_ format: MarkdownEditing, _ text: String, _ range: NSRange) -> (String, NSRange) {
+            let change = format.apply(to: text, selection: range)
+            return ((text as NSString).replacingCharacters(in: change.range, with: change.replacement), change.selection)
+        }
+        let bold = press(.bold, "so good", NSRange(location: 3, length: 4))
+        expect(bold == ("so **good**", NSRange(location: 5, length: 4)), "bold")
+        expect(press(.bold, bold.0, bold.1) == ("so good", NSRange(location: 3, length: 4)), "and back")
+        expect(press(.list, "a\nb", NSRange(location: 0, length: 3)).0 == "- a\n- b", "list")
+        expect(press(.list, "- a\n- b", NSRange(location: 0, length: 7)).0 == "a\nb", "list and back")
+        expect(press(.code, "a\nb", NSRange(location: 0, length: 3)).0 == "```\na\nb\n```", "a block for two lines")
+        let blocks = MarkdownBlock.parse("## Hi\n<!-- note -->\nOne\ntwo\n\n- [x] done\n  1. in\n> said\n> more\n```rb\nx = 1\n```\n---")
+        expect(blocks == [
+            .heading("Hi"), .paragraph("One\ntwo"), .item("done", marker: "☑", depth: 0), .item("in", marker: "1.", depth: 1),
+            .quote("said\nmore"), .code("x = 1"), .rule,
+        ], "\(blocks)")
     }
 }

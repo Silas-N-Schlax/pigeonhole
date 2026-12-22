@@ -9,6 +9,7 @@ struct DiffServices {
     /// The PR for a branch, once the board knows of one.
     var pullRequest: (String) -> PullRequest?
     var places: () -> [Place]
+    var viewer: () -> Person
     /// Something here changed what the board shows.
     var didChange: () -> Void
     var openWindow: (DiffTarget) -> Void
@@ -65,6 +66,19 @@ public final class DiffSession: Identifiable {
     var pane = DiffPaneModel()
     var overlay: DiffOverlay?
     var isSyncOpen = false
+    var menu = GoToMenu()
+    var selectedStash: Stash.ID?
+    var stashPane = DiffPaneModel()
+    @ObservationIgnored var stashTask: Task<Void, Never>?
+
+    // MARK: The comments window
+
+    /// Half-written replies by thread, so closing the window loses none.
+    var drafts: [String: String] = [:]
+    var replyingTo: String?
+    var isMergeMenuOpen = false
+    var isConfirmingMerge = false
+    var mergeTitle = ""
     /// A thread to scroll to when the comments open.
     var focusedThread: String?
 
@@ -109,6 +123,8 @@ public final class DiffSession: Identifiable {
         if branch == target.branch, let known = target.pullRequest { return known }
         return services.pullRequest(Branch.key(owner: target.owner, repo: target.repo, name: branch))
     }
+
+    var viewer: Person { services.viewer() }
 
     var isOnDefaultBranch: Bool { baseRef.map { $0.hasSuffix("/" + branch) } ?? target.isDefaultBranch }
 
@@ -172,7 +188,10 @@ public final class DiffSession: Identifiable {
             let commits = try await repository.history(of: ref, base: base)
             if target.isEditable {
                 let (found, state) = (try await repository.stashes(), try await repository.syncState(branch: fresh?.branch))
-                if found != stashes { stashes = found }
+                if found != stashes {
+                    stashes = found
+                    if overlay == .stashes, stash == nil { select(found.first) }
+                }
                 if state != sync { sync = state }
             }
             baseRef = base

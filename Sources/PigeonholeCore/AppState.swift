@@ -604,11 +604,18 @@ public final class AppState {
         return (cards + folders).filter { seen.insert($0.id).inserted }
     }
 
+    /// Where the diff shortcut goes when nothing's open: whatever has work
+    /// in it, or else the top of the list.
+    public var firstDiffTarget: DiffTarget? {
+        (places.first { $0.changedFiles > 0 } ?? places.first)?.target
+    }
+
     public func diffSession(for target: DiffTarget) -> DiffSession {
         DiffSession(target: target, settings: diffs, services: DiffServices(
             client: { [unowned self] in try await currentClient() },
             pullRequest: { [unowned self] in pullRequest(head: $0) },
             places: { [unowned self] in places },
+            viewer: { [unowned self] in Person(login: viewer, avatar: viewer.isEmpty ? nil : URL(string: "https://github.com/\(viewer).png?size=80")) },
             didChange: { [weak self] in self?.rescanCheckouts() },
             openWindow: { [weak self] in self?.onOpenDiff?($0) },
             openSettings: { [weak self] in self?.onOpenSettings?() },

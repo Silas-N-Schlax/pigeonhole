@@ -323,6 +323,23 @@ func sessionChecks() async {
         expect(!press("⌘⌫") && window.overlay == .stashes, "no discarding behind a sheet")
         expect(window.handle(nil, isEscape: true) && window.overlay == nil, "escape closes")
         expect(!window.handle(nil, isEscape: true), "then has nothing to do")
+        _ = press("⌘I")
+        window.overlay = .pullRequest
+        window.replyingTo = "t"
+        window.isConfirmingMerge = true
+        window.overlay = nil
+        expect(window.replyingTo == nil && !window.isConfirmingMerge && !window.handle(nil, isEscape: true), "closing leaves nothing behind")
+        window.lastUndo = {}
+        window.overlay = .stashes
+        expect(press("⌘Z") && window.lastUndo == nil, "undo reaches past the stashes")
+        window.overlay = nil
+        await window.settle()
+        window.perform(.history)
+        expect(press("⌘L") && window.tab == .changes && window.awaitsMessage, "the box takes the cursor once it's back")
+        window.isWritingMessage = true
+        expect(!window.awaitsMessage, "once")
+        window.isWritingMessage = false
+        window.toast = nil
         expect(press("Space"), "space stages")
         await window.settle()
         expect(window.staged.count == 1, "staged")

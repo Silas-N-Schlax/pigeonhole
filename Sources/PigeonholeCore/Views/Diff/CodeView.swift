@@ -92,7 +92,8 @@ final class CodeScrollView: NSScrollView {
 
     private func move(to point: CGPoint, animated: Bool) {
         let limit = max(0, canvas.documentSize.height - contentView.bounds.height)
-        let target = CGPoint(x: max(0, point.x), y: min(max(0, point.y), limit))
+        let side = max(0, canvas.documentSize.width - contentView.bounds.width)
+        let target = CGPoint(x: min(max(0, point.x), side), y: min(max(0, point.y), limit))
         if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = AppConfig.Motion.quick

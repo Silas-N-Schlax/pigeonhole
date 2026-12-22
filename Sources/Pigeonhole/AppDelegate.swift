@@ -267,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Pigeonhole", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(
             withTitle: "Quit Pigeonhole",
             action: #selector(NSApplication.terminate(_:)),

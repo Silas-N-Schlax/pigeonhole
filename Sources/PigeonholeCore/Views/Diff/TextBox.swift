@@ -10,6 +10,8 @@ struct TextBox: NSViewRepresentable {
     var isFocused: Binding<Bool> = .constant(false)
     /// Each new value moves the cursor in, or back out if it's in already.
     var focusToken = 0
+    /// Asked for before the box was there to take the cursor.
+    var startsFocused = false
     var minimum: CGFloat = 19
     var maximum: CGFloat = 210
     var editing: TextBoxEditing?
@@ -39,6 +41,7 @@ struct TextBox: NSViewRepresentable {
         scroll.autohidesScrollers = true
         context.coordinator.token = focusToken
         editing?.view = view
+        if startsFocused { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
         return scroll
     }
 
@@ -118,13 +121,19 @@ final class SubmittingTextView: NSTextView {
             return super.performKeyEquivalent(with: event)
         }
         switch event.charactersIgnoringModifiers {
-        case "\r": submit()
+        case "\r", "\u{3}": submit()
         case "b": format(.bold)
         case "i": format(.italic)
         case "e": format(.code)
         default: return super.performKeyEquivalent(with: event)
         }
         return true
+    }
+
+    /// Leaving the window doesn't count as resigning to AppKit.
+    override func viewWillMove(toWindow window: NSWindow?) {
+        super.viewWillMove(toWindow: window)
+        if window == nil { onFocus(false) }
     }
 
     override func becomeFirstResponder() -> Bool {

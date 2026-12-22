@@ -162,7 +162,10 @@ extension DiffSession {
 
     func focusMessage() {
         guard target.isEditable else { return }
-        if tab != .changes { show(.changes) }
+        guard tab == .changes else {
+            awaitsMessage = canCommit
+            return show(.changes)
+        }
         messageFocus += 1
     }
 

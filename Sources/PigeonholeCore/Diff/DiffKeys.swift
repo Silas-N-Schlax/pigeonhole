@@ -70,6 +70,8 @@ extension DiffSession {
     /// the menu bar as usual.
     public func handle(_ event: NSEvent) -> Bool {
         let editor = event.window?.firstResponder as? NSTextView
+        // Mid-word in Japanese, say, these keys pick the characters.
+        if editor?.hasMarkedText() == true { return false }
         return handle(
             KeyCombo(event: event), isEscape: Int(event.keyCode) == kVK_Escape, isTyping: editor?.isEditable == true
         )
@@ -97,7 +99,7 @@ extension DiffSession {
                 moveStash(by: key.text == "↓" ? 1 : -1)
                 return true
             }
-            guard let command, command.opensOverlay, !isTyping || key.isStrong else { return false }
+            guard let command, command.opensOverlay || (command == .undoLast && !isTyping), !isTyping || key.isStrong else { return false }
             perform(command)
             return true
         }

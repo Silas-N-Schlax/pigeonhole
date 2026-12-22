@@ -159,10 +159,11 @@ final class CodeCanvas: NSView {
     /// close enough to size the scroll bar, and far quicker.
     private func measure(_ cell: DiffCell, _ row: Int, _ height: inout CGFloat, _ widest: inout CGFloat, isOld: Bool? = nil) {
         var columns = 0
-        for unit in cell.line.text.utf16.prefix(AppConfig.Diff.longestLine) { columns += unit == 9 ? 4 : unit > 0x2E80 ? 2 : 1 }
+        for unit in cell.line.text.utf16.prefix(AppConfig.Diff.longestLine) { columns += unit == 9 ? 4 : unit > 0x1FFF ? 2 : 1 }
         let width = CGFloat(columns) * style.columnWidth
         if content.wraps {
-            guard width > columnRoom - Self.trailing else { return }
+            // Emoji can be wider than any guess.
+            guard width > columnRoom - Self.trailing || cell.line.text.utf16.contains(where: { $0 > 0x7F }) else { return }
             height = max(height, CGFloat(line(for: cell, row: row, isOld: isOld ?? cell.isOld).rows.count) * style.lineHeight)
         } else {
             widest = max(widest, width)

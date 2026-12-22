@@ -57,6 +57,8 @@ final class DiffWindows: NSObject, NSWindowDelegate {
     /// Fills the screen, or goes back to how it was. Not macOS full screen,
     /// which would put it in a space of its own.
     private func toggleFill(_ window: DiffWindow) {
+        // Unless you put it in one yourself, when F brings it back.
+        if window.styleMask.contains(.fullScreen) { return window.toggleFullScreen(nil) }
         guard let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
         let id = window.session.id
         if window.frame == screen {

@@ -145,9 +145,10 @@ private struct CommitBox: View {
 
     var body: some View {
         VStack(spacing: 8) {
+            // Committing is a shortcut you can change, so it isn't the box's.
             TextBox(
                 text: $session.message, isFocused: $session.isWritingMessage, focusToken: session.messageFocus,
-                minimum: session.isWritingMessage ? 76 : 19, submit: { session.commit() }
+                startsFocused: session.awaitsMessage, minimum: session.isWritingMessage ? 76 : 19
             )
             .overlay(alignment: .topLeading) {
                 if session.message.isEmpty {

@@ -7,6 +7,8 @@ struct QuietButton<Label: View>: View {
     @State private var hovering = false
     var help = ""
     var isOn = false
+    /// Lets a long label shorten rather than push its neighbors out.
+    var shrinks = false
     let action: () -> Void
     @ViewBuilder let label: Label
 
@@ -25,7 +27,7 @@ struct QuietButton<Label: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
-        .fixedSize()
+        .fixedSize(horizontal: !shrinks, vertical: true)
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(help)

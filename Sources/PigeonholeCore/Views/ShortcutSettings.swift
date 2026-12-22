@@ -27,12 +27,19 @@ struct KeyRecorder: View {
         .buttonStyle(.plain)
         .help("Click, then press the keys. Escape cancels.")
         .onDisappear(perform: stop)
+        // Closing the window doesn't take the view down with it.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in stop() }
     }
 
     private func start() {
         recording = true
         HotKeyCenter.shared.suspend()
+        let window = NSApp.keyWindow
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.window === window else {
+                stop()
+                return event
+            }
             if event.keyCode == UInt16(kVK_Escape) || take(event) { stop() }
             return nil
         }
@@ -100,6 +107,10 @@ struct ShortcutsPane: View {
             note = "\(key) is taken by macOS or text boxes. Try another."
             return false
         }
+        guard ![state.hotKey, state.diffs.hotKey].map(\.display).contains(key.text) else {
+            note = "\(key) already works from any app. Try another."
+            return false
+        }
         let swapped = state.diffs.setShortcut(key, for: command)
         note = swapped.map { "“\($0.title)” is now \(state.diffs.key(for: $0))." }
         return true
@@ -113,6 +124,10 @@ struct ShortcutsPane: View {
             }
             guard key != other else {
                 note = "\(key.display) is already the other one."
+                return false
+            }
+            if let command = state.diffs.shortcuts.command(for: KeyCombo(key.display)) {
+                note = "\(key.display) is “\(command.title)” in diff windows. Try another."
                 return false
             }
             set(key)

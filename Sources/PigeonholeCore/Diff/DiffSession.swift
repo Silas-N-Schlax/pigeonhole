@@ -64,7 +64,12 @@ public final class DiffSession: Identifiable {
     var selectedFile: ChangedFile.ID?
     var pick: HistoryPick = .everything
     var pane = DiffPaneModel()
-    var overlay: DiffOverlay?
+    var overlay: DiffOverlay? {
+        didSet {
+            guard overlay != .pullRequest else { return }
+            (isMergeMenuOpen, isConfirmingMerge, replyingTo) = (false, false, nil)
+        }
+    }
     var isSyncOpen = false
     var menu = GoToMenu()
     var selectedStash: Stash.ID?
@@ -88,7 +93,9 @@ public final class DiffSession: Identifiable {
     /// Bumped to pull the cursor into the commit box, or out of it.
     var messageFocus = 0
     var messageShake = 0
-    var isWritingMessage = false
+    var isWritingMessage = false { didSet { if isWritingMessage { awaitsMessage = false } } }
+    /// The commit box should take the cursor as soon as it's back.
+    var awaitsMessage = false
     var toast: DiffToast?
     /// How many git or GitHub steps are waiting or running.
     var pending = 0

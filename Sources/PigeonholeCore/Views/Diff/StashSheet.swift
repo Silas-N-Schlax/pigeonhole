@@ -27,7 +27,7 @@ struct StashSheet: View {
                 .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-            ScrollView {
+            ScrollViewReader { list in ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(session.stashes) { stash in
                         let on = stash.id == session.selectedStash
@@ -48,6 +48,8 @@ struct StashSheet: View {
                 .padding(.horizontal, 8)
             }
             .scrollIndicators(.never)
+            .onChange(of: session.selectedStash) { _, id in if let id { list.scrollTo(id) } }
+            }
             let count = session.status?.fileCount ?? 0
             VStack(spacing: 8) {
                 TextBox(text: $name, isFocused: $isNaming, submit: save)

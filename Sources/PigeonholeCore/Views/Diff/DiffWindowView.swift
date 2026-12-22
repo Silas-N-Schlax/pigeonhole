@@ -88,9 +88,9 @@ struct DiffHeader: View {
     var body: some View {
         HStack(spacing: 14) {
             HStack(spacing: 0) {
-                QuietButton(help: "Go to another branch (\(session.settings.key(for: .goTo)))", action: { session.perform(.goTo) }) {
+                QuietButton(help: "Go to another branch (\(session.settings.key(for: .goTo)))", shrinks: true, action: { session.perform(.goTo) }) {
                     Text(session.branch).foregroundStyle(theme.text).fontWeight(.semibold).truncationMode(.middle)
-                    Text(session.target.repoLabel).fontWeight(.regular).foregroundStyle(theme.faint)
+                    Text(session.target.repoLabel).fontWeight(.regular).foregroundStyle(theme.faint).layoutPriority(1)
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(theme.faint)
                 }
                 Spacer(minLength: 0)

@@ -7,9 +7,7 @@ import PigeonholeDiff
 @MainActor
 final class DiffWindows: NSObject, NSWindowDelegate {
     private let state: AppState
-    private var windows: [String: DiffWindow] = [:]
-    /// Where F puts a window back to.
-    private var smallFrames: [String: NSRect] = [:]
+    private var windows: [DiffWindow] = []
     private var lastTarget: DiffTarget?
     private var monitor: Any?
 
@@ -22,9 +20,11 @@ final class DiffWindows: NSObject, NSWindowDelegate {
         }
     }
 
+    /// In a window of its own. A folder that already has one gets that one,
+    /// since two on the same files would only get in each other's way.
     func open(_ target: DiffTarget) {
         lastTarget = target
-        let window = windows[target.id] ?? make(target)
+        let window = window(on: target) ?? make(target)
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         window.deminiaturize(nil)
@@ -33,18 +33,40 @@ final class DiffWindows: NSObject, NSWindowDelegate {
     }
 
     private func make(_ target: DiffTarget) -> DiffWindow {
-        let session = state.diffSession(for: target)
-        let window = DiffWindow(session: session, state: state)
+        let window = DiffWindow(session: state.diffSession(for: target), state: state)
         window.delegate = self
-        session.onToggleFullScreen = { [weak self, weak window] in
+        windows.append(window)
+        let screen = (NSApp.keyWindow?.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        window.smallFrame = Self.smallFrame(on: screen, offset: windows.count - 1)
+        window.setFrame(screen, display: false)
+        begin(window)
+        return window
+    }
+
+    private func window(on target: DiffTarget) -> DiffWindow? { windows.first { $0.session.id == target.id } }
+
+    private func begin(_ window: DiffWindow) {
+        window.session.onToggleFullScreen = { [weak self, weak window] in
             if let window { self?.toggleFill(window) }
         }
-        windows[target.id] = window
-        let screen = (NSApp.keyWindow?.screen ?? NSScreen.main)?.visibleFrame ?? .zero
-        smallFrames[target.id] = Self.smallFrame(on: screen, offset: windows.count - 1)
-        window.setFrame(screen, display: false)
-        session.start(refreshEvery: state.refreshMinutes)
-        return window
+        // Once the menu that asked is done with its click or key press.
+        window.session.onGoTo = { [weak self, weak window] target in
+            Task { if let window { self?.go(to: target, in: window) } }
+        }
+        window.session.start(refreshEvery: state.refreshMinutes)
+    }
+
+    private func go(to target: DiffTarget, in window: DiffWindow) {
+        if self.window(on: target) != nil { return open(target) }
+        // Closed in the moment since.
+        guard windows.contains(window) else { return }
+        lastTarget = target
+        let old = window.session
+        Task { [weak window] in
+            if let failure = await old.leave() { window?.session.show(GitFailure(failure)) }
+        }
+        window.show(state.diffSession(for: target))
+        begin(window)
     }
 
     private static func smallFrame(on screen: NSRect, offset: Int) -> NSRect {
@@ -60,11 +82,10 @@ final class DiffWindows: NSObject, NSWindowDelegate {
         // Unless you put it in one yourself, when F brings it back.
         if window.styleMask.contains(.fullScreen) { return window.toggleFullScreen(nil) }
         guard let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
-        let id = window.session.id
         if window.frame == screen {
-            window.setFrame(smallFrames[id] ?? Self.smallFrame(on: screen, offset: 0), display: true, animate: true)
+            window.setFrame(window.smallFrame, display: true, animate: true)
         } else {
-            smallFrames[id] = window.frame
+            window.smallFrame = window.frame
             window.setFrame(screen, display: true, animate: true)
         }
     }
@@ -87,20 +108,20 @@ final class DiffWindows: NSObject, NSWindowDelegate {
         // Front to back, so the one you had on top ends up on top again.
         let ordered = NSApp.orderedWindows.compactMap { $0 as? DiffWindow }
         for window in ordered.reversed() { window.orderFront(nil) }
-        (ordered.first ?? windows.values.first)?.makeKeyAndOrderFront(nil)
+        (ordered.first ?? windows.first)?.makeKeyAndOrderFront(nil)
     }
 
     var isEmpty: Bool { windows.isEmpty }
 
-    func apply(_ theme: Theme) { windows.values.forEach { $0.apply(theme) } }
+    func apply(_ theme: Theme) { windows.forEach { $0.apply(theme) } }
 
     // MARK: - Window events
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? DiffWindow else { return }
-        window.session.stop()
-        windows[window.session.id] = nil
-        smallFrames[window.session.id] = nil
+        let session = window.session
+        Task { _ = await session.leave() }
+        windows.removeAll { $0 == window }
         if windows.isEmpty { NSApp.setActivationPolicy(.accessory) }
     }
 

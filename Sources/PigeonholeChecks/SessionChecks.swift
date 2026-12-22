@@ -637,6 +637,40 @@ func sessionChecks() async {
         expect(again.drafts["t"] == "half" && again.message == "wip", "drafts outlive the window")
     }
 
+    await check("⌘K stays in its window unless you hold control, and leaving waits for git") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.write("a.txt", "2\n")
+        let place = Place(title: "Other", target: DiffTarget(owner: "acme", repo: "api", branch: "other", source: .gitHub), changedFiles: 0)
+        var (here, elsewhere): ([String], [String]) = ([], [])
+        var services = DiffServices(
+            client: { DiffGitHub() }, pullRequest: { _, _ in nil }, places: { [place] }, viewer: { Person(login: "sam") }, didChange: {},
+            openWindow: { elsewhere.append($0.branch) }, openSettings: {}, isDark: { true }, highlighter: SyntaxHighlighter(nil), openURL: { _ in }
+        )
+        services.drafts = DraftStore()
+        let window = DiffSession(
+            target: DiffTarget(owner: "acme", repo: "web", branch: "main", source: .checkout(scratch.url)),
+            settings: DiffSettings(UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!), services: services
+        )
+        window.onGoTo = { here.append($0.branch) }
+        await window.settle()
+        for key in ["↩", "⌃↩"] {
+            window.perform(.goTo)
+            expect(window.handle(KeyCombo(key), isTyping: true) && window.overlay == nil, "\(key) runs it")
+        }
+        expect(here == ["other"] && elsewhere == ["other"], "\(here) \(elsewhere)")
+        window.perform(.stageAll)
+        await window.settle()
+        window.message = "Second"
+        window.perform(.commit)
+        expect(await window.leave() == nil, "nothing went wrong")
+        expect(try await scratch.repo.status().fileCount == 0 && services.drafts.texts.values.isEmpty, "the commit still landed, with no draft left")
+        window.enqueue { throw GitFailure("Nope") }
+        expect(await window.leave() == "main: Nope", "a failure is passed on")
+    }
+
     await check("comments: a failed diff says so, and pins follow their line") {
         let github = DiffGitHub()
         let note = Comment(id: "c", author: Person(login: "dana"), body: "Hm", date: base)

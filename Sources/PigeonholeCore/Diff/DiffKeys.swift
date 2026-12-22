@@ -49,10 +49,11 @@ extension DiffSession {
         return files + places + commands
     }
 
-    func run(_ row: GoToMenu.Row) {
+    /// A place takes over this window, unless you ask for another.
+    func run(_ row: GoToMenu.Row, inNewWindow: Bool = false) {
         overlay = nil
         switch row.action {
-        case .place(let target): services.openWindow(target)
+        case .place(let target): if !inNewWindow, let onGoTo { onGoTo(target) } else { services.openWindow(target) }
         case .file(let file): select(file)
         case .pathInHistory(let index): jump(toFile: index)
         case .command(let command): perform(command)
@@ -85,7 +86,8 @@ extension DiffSession {
             switch key.text {
             case "↓": moveMenu(by: 1)
             case "↑": moveMenu(by: -1)
-            case "↩": if menuRows.indices.contains(menu.index) { run(menuRows[menu.index]) }
+            case "↩", "⌃↩":
+                if menuRows.indices.contains(menu.index) { run(menuRows[menu.index], inNewWindow: key.text == "⌃↩") }
             default:
                 guard let command, key.isStrong || (overlay == .shortcuts && command == .shortcuts && menu.query.isEmpty), command.opensOverlay else { return false }
                 perform(command)

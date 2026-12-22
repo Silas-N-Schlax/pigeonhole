@@ -59,9 +59,11 @@ updates as you save.
 - **Stashes** open over the window to look through, apply, pop or delete.
 - **The PR's comments** open over it too, to read, reply to and resolve, with
   the merge button underneath.
-- **⌘K** goes to another branch or PR, a file or a command. **?** lists every
-  shortcut, and Settings can change them. **⌥⌘G** shows or hides the windows
-  from any app.
+- **⌘K** goes to another branch or PR, a file or a command. It stays in the
+  same window; ⌃-click, or ⌃↩, opens a new one. A card on the board always
+  gets its own.
+- **?** lists every shortcut, and Settings can change them. **⌥⌘G** shows or
+  hides the windows from any app.
 
 A PR with no local copy opens read-only, straight from GitHub.
 

@@ -134,6 +134,8 @@ public final class DiffSession: Identifiable {
     @ObservationIgnored var wantedPath: String?
     @ObservationIgnored var cachedDiffs: [String: [FileDiff]] = [:]
     @ObservationIgnored public var onToggleFullScreen: (() -> Void)?
+    /// Shows somewhere else in this same window.
+    @ObservationIgnored public var onGoTo: ((DiffTarget) -> Void)?
 
     public nonisolated var id: String { target.id }
 
@@ -184,6 +186,19 @@ public final class DiffSession: Identifiable {
         toastTimer?.cancel()
         watcher?.stop()
         (ticker, watcher) = (nil, nil)
+    }
+
+    /// Stops, but lets a push or commit that's under way finish. Says what
+    /// went wrong if it did, since this window no longer can.
+    public func leave() async -> String? {
+        stop()
+        guard isBusy else { return nil }
+        let old = toast?.id
+        while isBusy { try? await Task.sleep(for: .milliseconds(100)) }
+        // Committed after all, so it's no longer a draft.
+        if message.isEmpty { services.drafts.texts["commit " + target.id] = nil }
+        guard let toast, toast.isError, toast.id != old else { return nil }
+        return "\(branch): \(toast.text)"
     }
 
     private func watch() async {
@@ -421,7 +436,7 @@ public final class DiffSession: Identifiable {
         present(DiffToast(text: text, canUndo: undo != nil), seconds: AppConfig.Diff.toastSeconds)
     }
 
-    func show(_ error: Error) {
+    public func show(_ error: Error) {
         if error is CancellationError { return }
         present(DiffToast(text: AppState.describe(error), isError: true), seconds: AppConfig.Diff.errorSeconds)
     }

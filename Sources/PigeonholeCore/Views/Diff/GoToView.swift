@@ -64,6 +64,44 @@ struct GoToView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay {
+            if case .place = row.action {
+                ControlClick { session.run(row, inNewWindow: true) }.help("Control-click for a new window")
+            }
+        }
         .id(row.id)
+    }
+}
+
+/// Hears ⌃-clicks and right clicks, which a button never does. It listens
+/// ahead of the window, since SwiftUI keeps ⌃-clicks for its own menus.
+private struct ControlClick: NSViewRepresentable {
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> Catcher { Catcher() }
+    func updateNSView(_ view: Catcher, context: Context) { view.action = action }
+
+    final class Catcher: NSView {
+        var action: () -> Void = {}
+        private var monitor: Any?
+
+        /// Plain clicks are for the button underneath.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewWillMove(toWindow window: NSWindow?) {
+            super.viewWillMove(toWindow: window)
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                let isOurs = MainActor.assumeIsolated { self?.take(event) ?? false }
+                return isOurs ? nil : event
+            }
+        }
+
+        private func take(_ event: NSEvent) -> Bool {
+            guard event.window === window, event.type == .rightMouseDown || event.modifierFlags.contains(.control),
+                  bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil)) else { return false }
+            action()
+            return true
+        }
     }
 }

@@ -13,10 +13,10 @@ the menu bar.
   on reviewers. Needs action holds anything waiting on you: changes
   requested, unresolved comments, failing CI, or approved and ready to merge.
 - **Reviews tab** for PRs where your review was requested.
-- **Every org at once.** Filter by owner (All, Personal, or one org) and by
-  your own tags.
+- **Every org at once.** Filter by any mix of owners (yourself and your
+  orgs) and your own tags.
 - **Tags** for repos you care about, with a name and color, shown on every
-  card. Filter by a tag or by Untagged. The repo picker lists every repo in
+  card. Filter by several at once, or by Untagged. The repo picker lists every repo in
   your account and each of your orgs, searchable and filterable by owner.
 - **Click a card** to open the PR in your browser and copy its branch name.
   Turn on "Copy the ticket key" in Settings to copy a key like KATT-1234
@@ -30,8 +30,8 @@ the menu bar.
   the last one straight from the board.
 - **Keyboard driven.** Arrow keys (or H J K L) move between cards, Return
   opens one, C copies its branch (or ticket key), X hides it and U brings it back. Tab (or 1
-  and 2) switches tabs, O and T step through the owner and tag filters, ⌫
-  clears them, R refreshes, comma opens Settings and Escape closes.
+  and 2) switches tabs, F opens the filters, O and T step through
+  owners and tags one at a time, ⌫ clears them, R refreshes, comma opens Settings and Escape closes.
 - **Shortcut palette.** Press **?** for every shortcut in one searchable
   list. Type to filter, then Return runs the one that's lit.
 - **Activity window.** By default only PRs with activity in the last 30 days,

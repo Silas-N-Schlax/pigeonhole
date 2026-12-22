@@ -27,6 +27,8 @@ public final class AppState {
         didSet { cursor = nil }
     }
     public var filter = BoardFilter()
+    /// The lit row of the filter menu. Nil while it's closed.
+    public var filterIndex: Int?
     /// A short confirmation the footer shows in place of its usual line.
     public private(set) var notice: String?
     /// Nil while the shortcut palette is closed.
@@ -189,6 +191,7 @@ public final class AppState {
         cursor = nil
         notice = nil
         palette = nil
+        filterIndex = nil
         let stale = lastUpdated.map { now.timeIntervalSince($0) > AppConfig.Refresh.staleAfter } ?? true
         if stale { Task { await refresh() } }
     }
@@ -363,12 +366,12 @@ public final class AppState {
             tab = tab == .mine ? .reviews : .mine
         case .showTab(let target):
             tab = target
+        case .showFilters:
+            filterIndex = filterIndex == nil ? 0 : nil
         case .nextOwner:
-            let owners: [OwnerFilter] = [.all, .personal] + otherOwners.map(OwnerFilter.owner)
-            filter.owner = owners.after(filter.owner)
+            filter.owners = Self.step(filter.owners, through: ownerOptions)
         case .nextTag:
-            let tags: [TagFilter] = [.any] + self.tags.map { .tag($0.id) } + [.untagged]
-            filter.tag = tags.after(filter.tag)
+            filter.tags = Self.step(filter.tags, through: tagOptions)
         case .clearFilters:
             filter = BoardFilter()
         case .refresh:
@@ -377,6 +380,7 @@ public final class AppState {
             palette = nil
             onOpenSettings?()
         case .showShortcuts:
+            filterIndex = nil
             palette = palette == nil ? ShortcutPalette() : nil
         }
     }
@@ -439,38 +443,69 @@ public final class AppState {
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
-    public func count(owner: OwnerFilter) -> Int {
-        source.filter {
-            BoardFilter.matches($0, owner: owner, viewer: viewer)
-                && BoardFilter.matches($0, tag: filter.tag, tags: tags)
-        }.count
+    /// A picked owner stays listed when its last card goes, or there'd be
+    /// no way to unpick it.
+    private var ownerOptions: [OwnerFilter] {
+        let picked = filter.owners.compactMap { if case .owner(let name) = $0 { name } else { nil } }
+        return [.personal] + (otherOwners + Set(picked).subtracting(otherOwners).sorted()).map(OwnerFilter.owner)
     }
 
-    public func count(tag: TagFilter) -> Int {
-        source.filter {
-            BoardFilter.matches($0, owner: filter.owner, viewer: viewer)
-                && BoardFilter.matches($0, tag: tag, tags: tags)
-        }.count
+    private var tagOptions: [TagFilter] { tags.map { .tag($0.id) } + [.untagged] }
+
+    /// Every row of the filter menu, owners first.
+    public var filterOptions: [FilterOption] { ownerOptions.map(FilterOption.owner) + tagOptions.map(FilterOption.tag) }
+
+    /// Nothing, then each one alone, then nothing again. From several picks
+    /// it starts over.
+    private static func step<Option: Hashable>(_ picked: Set<Option>, through options: [Option]) -> Set<Option> {
+        guard let only = picked.first else { return options.first.map { [$0] } ?? [] }
+        guard picked.count == 1, let index = options.firstIndex(of: only), index + 1 < options.count else { return [] }
+        return [options[index + 1]]
     }
 
+    public func handle(_ key: FilterKey) {
+        guard let index = filterIndex else { return }
+        let options = filterOptions
+        switch key {
+        case .close: filterIndex = nil
+        case .up: filterIndex = (index + options.count - 1) % options.count
+        case .down: filterIndex = (index + 1) % options.count
+        case .toggle: if options.indices.contains(index) { filter.toggle(options[index]) }
+        }
+    }
+
+    /// The cards this row would show by itself, with the other filter as is.
+    public func count(_ option: FilterOption) -> Int {
+        let alone = switch option {
+        case .owner(let owner): BoardFilter(owners: [owner], tags: filter.tags)
+        case .tag(let tag): BoardFilter(owners: filter.owners, tags: [tag])
+        }
+        return source.filter { alone.matches($0, viewer: viewer, tags: tags) }.count
+    }
+
+    public func title(of option: FilterOption) -> String {
+        switch option {
+        case .owner(.personal): "Personal"
+        case .owner(.owner(let name)): name
+        case .tag(.untagged): "Untagged"
+        case .tag(.tag(let id)): tags.first { $0.id == id }?.name ?? ""
+        }
+    }
+
+    /// Names a single pick and counts more: "Personal · 2 tags".
     public var filterLabel: String {
-        let owner: String? = switch filter.owner {
-        case .all: nil
-        case .personal: "Personal"
-        case .owner(let name): name
+        func label(_ options: [FilterOption], _ plural: String) -> String? {
+            let picked = options.filter(filter.has)
+            return picked.count > 1 ? "\(picked.count) \(plural)" : picked.first.map(title(of:))
         }
-        let tag: String? = switch filter.tag {
-        case .any: nil
-        case .untagged: "Untagged"
-        case .tag(let id): tags.first { $0.id == id }?.name
-        }
-        return [owner, tag].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "All"
+        return [label(ownerOptions.map(FilterOption.owner), "owners"), label(tagOptions.map(FilterOption.tag), "tags")]
+            .compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "All"
     }
 
-    public var activeFilterTag: Tag? {
-        guard case .tag(let id) = filter.tag else { return nil }
-        return tags.first { $0.id == id }
-    }
+    public var activeFilterTags: [Tag] { tags.filter { filter.tags.contains(.tag($0.id)) } }
+
+    /// With one owner picked, its name on every card says nothing.
+    public var showsOwners: Bool { filter.owners.count != 1 }
 
     // MARK: - Copying
 
@@ -535,7 +570,7 @@ public final class AppState {
 
     public func deleteTag(_ id: UUID) {
         tags.removeAll { $0.id == id }
-        if filter.tag == .tag(id) { filter.tag = .any }
+        filter.tags.remove(.tag(id))
         tagStore.save(tags)
     }
 
@@ -562,12 +597,4 @@ public final class AppState {
 
 private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
-}
-
-private extension Array where Element: Equatable {
-    /// The next element, wrapping, or the first when `current` isn't here.
-    func after(_ current: Element) -> Element {
-        guard let index = firstIndex(of: current) else { return self[0] }
-        return self[(index + 1) % count]
-    }
 }

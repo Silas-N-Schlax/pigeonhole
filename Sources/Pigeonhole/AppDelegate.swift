@@ -118,12 +118,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let command = BoardCommand(event: event)
             let paletteKey = PaletteKey(event: event)
+            let filterKey = FilterKey(event: event)
             let isBoard = event.window.map(ObjectIdentifier.init)
             let handled = MainActor.assumeIsolated {
                 guard let self, isBoard == ObjectIdentifier(self.board) else { return false }
                 if self.state.palette != nil {
                     guard let paletteKey else { return false }
                     self.state.handle(paletteKey)
+                    return true
+                }
+                if self.state.filterIndex != nil, let filterKey {
+                    self.state.handle(filterKey)
                     return true
                 }
                 guard let command else { return false }

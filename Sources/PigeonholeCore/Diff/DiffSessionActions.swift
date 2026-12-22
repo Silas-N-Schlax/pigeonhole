@@ -29,7 +29,7 @@ extension DiffSession {
         case .goTo: toggle(.goTo)
         case .scopes: toggle(.scope)
         case .changes: look(at: .uncommitted)
-        case .history: look(at: .everything)
+        case .history: toggleEverything()
         case .olderCommit: step(newer: false)
         case .newerCommit: step(newer: true)
         case .wholeFile:

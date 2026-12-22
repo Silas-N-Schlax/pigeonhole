@@ -249,7 +249,7 @@ func runDiffs() async throws {
     dark.perform(.scopes)
     await snapshot(dark, darkState, to: "diff-scope.png")
     dark.perform(.scopes)
-    dark.perform(.newerCommit)
+    for _ in 0..<3 { dark.perform(.olderCommit) }
     await dark.settle()
     await snapshot(dark, darkState, to: "diff-commit.png")
     dark.perform(.history)

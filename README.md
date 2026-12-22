@@ -55,9 +55,10 @@ updates as you save.
 - **The whole file**, or only the changes, in one column or side by side,
   colored with your VS Code theme when it's installed.
 - **Sync** pulls and pushes. It never force pushes or switches branches.
-- **Look at anything** from the menu at the top: what isn't committed, the
-  entire PR or any one commit. 1 and 2 pick the first two, 3 opens the menu,
-  and [ and ] step through the commits. You stay on the file you were reading.
+- **Look at anything** from the menu above the files: what isn't committed, the
+  entire PR or any one commit. 2 flips between the entire PR and your
+  current changes, 3 opens the menu, and [ and ] step through the commits,
+  latest first. You stay on the file you were reading.
 - **Stashes** open over the window to look through, apply, pop or delete.
 - **The PR's comments** open over it too, to read, reply to and resolve, with
   the merge button underneath.

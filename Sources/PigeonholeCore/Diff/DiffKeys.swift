@@ -119,7 +119,7 @@ extension DiffSession {
                 // Until you type, the keys that pick work in here too.
                 if overlay == .scope, menu.query.isEmpty, let command, [.scopes, .changes, .history].contains(command) {
                     overlay = nil
-                    if command != .scopes { perform(command) }
+                    if command != .scopes { look(at: command == .changes ? .uncommitted : .everything) }
                     return true
                 }
                 guard let command, key.isStrong || (overlay == .shortcuts && command == .shortcuts && menu.query.isEmpty), command.opensOverlay else { return false }

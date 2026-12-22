@@ -1,21 +1,38 @@
 import PigeonholeDiff
 import SwiftUI
 
-/// Says what the window is looking at, and opens the menu to change it.
+/// Heads the side panel: what the files under it are from, and the menu to
+/// change that.
 struct ScopeButton: View {
     @Environment(\.theme) private var theme
+    @Environment(\.typography) private var type
+    @State private var hovering = false
     let session: DiffSession
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: AppConfig.Radius.row, style: .continuous)
+        let isOpen = session.overlay == .scope
         let uncommitted = session.status?.fileCount ?? 0
         let isWaiting = !session.isUncommitted && uncommitted > 0
         let hint = "What to look at (\(session.settings.key(for: .scopes)))" + (isWaiting ? ". \(plural(uncommitted, "file")) not committed" : "")
-        QuietButton(help: hint, isOn: session.overlay == .scope, action: { session.perform(.scopes) }) {
-            if isWaiting { Dot(color: theme.tag(2).dot, size: 6) }
-            Text(title).foregroundStyle(theme.text).frame(maxWidth: AppConfig.Diff.scopeTitleWidth)
-            if let count { Text("\(count)").monospacedDigit().foregroundStyle(theme.faint) }
-            Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(theme.faint)
+        Button { session.perform(.scopes) } label: {
+            HStack(spacing: 7) {
+                Text(title).font(type.ui(13, .semibold)).foregroundStyle(theme.text)
+                Spacer(minLength: 4)
+                if isWaiting { Dot(color: theme.tag(2).dot, size: 6) }
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(theme.faint)
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(height: AppConfig.Diff.scopeButtonHeight)
+            .background(shape.fill(theme.control))
+            .overlay(shape.strokeBorder(hovering || isOpen ? theme.ringStrong : theme.ring))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.pressable)
+        .onHover { hovering = $0 }
+        .help(hint)
+        .accessibilityLabel("\(title). \(hint)")
     }
 
     private var title: String {
@@ -24,11 +41,6 @@ struct ScopeButton: View {
         case .everything: session.everythingTitle
         case .commit: session.pickedCommit?.subject ?? "Commit"
         }
-    }
-
-    private var count: Int? {
-        guard session.isUncommitted, let count = session.status?.fileCount, count > 0 else { return nil }
-        return count
     }
 }
 
@@ -41,7 +53,7 @@ struct ScopeMenu: View {
 
     var body: some View {
         let rows = session.menuRows
-        ZStack(alignment: .top) {
+        ZStack(alignment: .topLeading) {
             ClickAway { session.overlay = nil }
             DropPanel(width: AppConfig.Diff.scopeMenuWidth) {
                 TextField("Find a commit", text: $session.menu.query)
@@ -77,7 +89,8 @@ struct ScopeMenu: View {
                     }
                 }
             }
-            .padding(.top, 2)
+            .padding(.leading, 8)
+            .padding(.top, 8 + AppConfig.Diff.scopeButtonHeight + 4)
         }
         .onAppear { isFocused = true }
         .onChange(of: session.menu.query) { session.menu.index = 0 }

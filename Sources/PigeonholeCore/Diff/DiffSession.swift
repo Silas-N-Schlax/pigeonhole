@@ -407,17 +407,21 @@ public final class DiffSession: Identifiable {
         showPane()
     }
 
-    /// Reading order: the whole thing, its commits oldest first, then what
-    /// isn't committed. Going back carries on into the base branch.
+    /// Only ever between commits, starting at the latest. Going back
+    /// carries on into the base branch.
     func step(newer: Bool) {
-        switch scope {
-        case .uncommitted: if !newer, let last = history.first { look(at: .commit(last.id)) }
-        case .everything: if let commit = newer ? ownCommits.last : ownCommits.first { look(at: .commit(commit.id)) }
-        case .commit(let id):
-            guard let index = history.firstIndex(where: { $0.id == id }) else { return }
-            let next = index + (newer ? -1 : 1)
-            if next < 0 { look(at: .uncommitted) } else if next < history.count { look(at: .commit(history[next].id)) }
+        guard let index = history.firstIndex(where: { $0.id == pickedCommit?.id }) else {
+            if let latest = history.first { look(at: .commit(latest.id)) }
+            return
         }
+        let next = index + (newer ? -1 : 1)
+        if history.indices.contains(next) { look(at: .commit(history[next].id)) }
+    }
+
+    /// The entire PR, or back to what's uncommitted if that's showing. With
+    /// no commits of its own, a branch shows its latest one instead.
+    func toggleEverything() {
+        look(at: scope == .everything || (ownCommits.isEmpty && !isUncommitted) ? .uncommitted : .everything)
     }
 
     var everythingTitle: String { pullRequest == nil ? "Entire branch" : "Entire PR" }

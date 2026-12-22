@@ -81,7 +81,7 @@ public enum AppConfig {
         public static let sideWidth: CGFloat = 268
         public static let fileRowHeight: CGFloat = 30
         public static let scopeMenuWidth: CGFloat = 400
-        public static let scopeTitleWidth: CGFloat = 220
+        public static let scopeButtonHeight: CGFloat = 32
         public static let codeSize: CGFloat = 13.5
         public static let codeLineHeight: CGFloat = 22
         public static let gutterWidth: CGFloat = 72

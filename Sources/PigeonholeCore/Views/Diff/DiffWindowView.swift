@@ -14,14 +14,15 @@ public struct DiffWindowView: View {
             DiffHeader(session: session)
             theme.line.frame(height: 1)
             HStack(spacing: 0) {
-                Group {
+                VStack(spacing: 0) {
+                    ScopeButton(session: session).padding([.horizontal, .top], 8)
                     if session.isUncommitted { ChangesPanel(session: session) } else { FilesPanel(session: session) }
                 }
                 .frame(width: AppConfig.Diff.sideWidth)
                 theme.line.frame(width: 1)
                 DiffPane(session: session)
             }
-            .overlay(alignment: .top) {
+            .overlay(alignment: .topLeading) {
                 if session.overlay == .scope { ScopeMenu(session: session) }
             }
             .overlay(alignment: .topTrailing) {
@@ -100,7 +101,6 @@ struct DiffHeader: View {
             }
             .padding(.leading, AppConfig.Diff.trafficLights - 14)
             .frame(maxWidth: .infinity)
-            ScopeButton(session: session)
             HStack(spacing: 4) {
                 Spacer(minLength: 0)
                 if session.isBusy { ProgressView().controlSize(.small).padding(.trailing, 6) }

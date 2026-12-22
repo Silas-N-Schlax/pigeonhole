@@ -167,7 +167,7 @@ private struct CommitSteps: View {
             Text("\(index) of \(count)").font(type.ui(12)).monospacedDigit().foregroundStyle(theme.faint)
         }
         SmallButton(symbol: "chevron.right", help: "Newer commit (\(session.settings.key(for: .newerCommit)))") { session.step(newer: true) }
-            .disabled(session.history.first?.id == commit.id && !session.target.isEditable)
+            .disabled(session.history.first?.id == commit.id)
     }
 }
 

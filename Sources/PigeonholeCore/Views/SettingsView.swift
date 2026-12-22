@@ -392,7 +392,7 @@ private struct HotKeyRecorder: View {
         monitor = nil
         guard recording else { return }
         recording = false
-        HotKeyCenter.shared.register(state.hotKey)
+        HotKeyCenter.shared.resume()
     }
 }
 

@@ -18,7 +18,8 @@ public struct Shortcut: Identifiable, Equatable {
     public var id: String { title }
 
     public static let all: [Shortcut] = [
-        Shortcut(command: .open, title: "Open in browser", keys: ["↩"], group: .card),
+        Shortcut(command: .open, title: "Open", keys: ["↩"], group: .card),
+        Shortcut(command: .openOther, title: "Open the other way: diff or GitHub", keys: ["⌘↩"], group: .card),
         Shortcut(command: .copy, title: "Copy branch or ticket key", keys: ["C"], group: .card),
         Shortcut(command: .hide, title: "Hide from board", keys: ["X"], group: .card),
         Shortcut(command: .undoHide, title: "Bring back last hidden", keys: ["U"], group: .card),

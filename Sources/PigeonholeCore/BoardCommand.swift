@@ -5,6 +5,8 @@ import Carbon.HIToolbox
 public enum BoardCommand: Equatable {
     case move(CursorMove)
     case open
+    /// Whichever of the diff and GitHub a plain open doesn't do.
+    case openOther
     case copy
     case hide
     case undoHide
@@ -30,6 +32,11 @@ public enum BoardCommand: Equatable {
     /// menu. Letters go by character, not key code, so they follow the
     /// keyboard layout.
     init?(keyCode: Int, modifiers: NSEvent.ModifierFlags, characters: String?) {
+        let isReturn = [kVK_Return, kVK_ANSI_KeypadEnter].contains(keyCode)
+        if isReturn, modifiers.intersection([.command, .option, .control]) == .command {
+            self = .openOther
+            return
+        }
         guard modifiers.isDisjoint(with: [.command, .option, .control]) else { return nil }
         switch keyCode {
         case kVK_UpArrow: self = .move(.up)
@@ -67,7 +74,7 @@ public enum BoardCommand: Equatable {
     /// Acts on the selected card, so does nothing until one is picked.
     public var needsCard: Bool {
         switch self {
-        case .open, .copy, .hide: true
+        case .open, .openOther, .copy, .hide: true
         default: false
         }
     }

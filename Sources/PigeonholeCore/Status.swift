@@ -56,7 +56,7 @@ public struct Status: Equatable {
 
     /// A branch with no PR is work you haven't put up yet.
     public init(_ branch: Branch) {
-        self.init(.inProgress, branch.isPushed ? "Pushed · no PR" : "Local only", .draft)
+        self.init(.inProgress, branch.isDefault ? "On \(branch.name)" : branch.isPushed ? "Pushed · no PR" : "Local only", .draft)
     }
 
     init(_ slot: Slot, _ label: String, _ tone: StatusTone) {

@@ -10,6 +10,7 @@ let groups: [String: @MainActor () async -> Void] = [
     "repository": repositoryChecks,
     "syntax": syntaxChecks,
     "layout": layoutChecks,
+    "session": sessionChecks,
 ]
 
 var failures = 0

@@ -41,9 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         board = makeBoardWindow()
 
-        HotKeyCenter.shared.onPress = { [weak self] in self?.toggleBoard(returningFocus: true) }
-        HotKeyCenter.shared.register(state.hotKey)
-        state.onHotKeyChange = { HotKeyCenter.shared.register($0) }
+        HotKeyCenter.shared.onPress = { [weak self] slot in
+            switch slot {
+            case .board: self?.toggleBoard(returningFocus: true)
+            case .diffWindows: break
+            }
+        }
+        HotKeyCenter.shared.register(state.hotKey, for: .board)
+        state.onHotKeyChange = { HotKeyCenter.shared.register($0, for: .board) }
         state.onOpenSettings = { [weak self] in self?.showSettings() }
 
         watchBoardKeys()

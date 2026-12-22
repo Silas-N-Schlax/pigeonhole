@@ -59,14 +59,20 @@ public struct Branch: Identifiable, Equatable, Sendable, RepoScoped {
     public let directory: URL
     public let updatedAt: Date
     public let isPushed: Bool
+    /// Main, or whatever the repo calls it. Only here with work on it.
+    public let isDefault: Bool
 
-    public init(owner: String, repo: String, name: String, directory: URL, updatedAt: Date, isPushed: Bool) {
+    public init(
+        owner: String, repo: String, name: String, directory: URL,
+        updatedAt: Date, isPushed: Bool, isDefault: Bool = false
+    ) {
         self.owner = owner
         self.repo = repo
         self.name = name
         self.directory = directory
         self.updatedAt = updatedAt
         self.isPushed = isPushed
+        self.isDefault = isDefault
     }
 
     public var id: String { Branch.key(owner: owner, repo: repo, name: name) }
@@ -108,6 +114,13 @@ public enum BoardItem: Identifiable, Equatable, Sendable, RepoScoped {
         switch self {
         case .pullRequest(let pr): pr.branch
         case .branch(let branch): branch.name
+        }
+    }
+
+    var head: String {
+        switch self {
+        case .pullRequest(let pr): pr.head
+        case .branch(let branch): branch.id
         }
     }
 

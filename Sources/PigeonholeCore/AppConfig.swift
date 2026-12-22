@@ -43,6 +43,10 @@ public enum AppConfig {
 
         public static let keyCap: CGFloat = 5
         public static let paletteRow = keyCap + (Board.paletteRowHeight - Board.keyCapHeight) / 2
+        public static let row: CGFloat = 7
+        public static let button: CGFloat = 8
+        public static let sheet: CGFloat = 14
+
         public static let palette = paletteRow + Board.paletteInset
 
         public static let segment: CGFloat = 6
@@ -63,6 +67,32 @@ public enum AppConfig {
     public enum Motion {
         public static let quick = 0.14
         public static let settle = 0.28
+    }
+
+    public enum Diff {
+        public static let windowSize = CGSize(width: 1440, height: 900)
+        public static let windowMinimum = CGSize(width: 860, height: 520)
+        public static let headerHeight: CGFloat = 46
+        /// Clears the window's own close, minimise and zoom buttons.
+        public static let trafficLights: CGFloat = 80
+        public static let sideWidth: CGFloat = 268
+        public static let fileRowHeight: CGFloat = 30
+        public static let commitRowHeight: CGFloat = 46
+        public static let codeSize: CGFloat = 13.5
+        public static let codeLineHeight: CGFloat = 22
+        public static let gutterWidth: CGFloat = 72
+        public static let foldHeight: CGFloat = 30
+        public static let fileHeaderHeight: CGFloat = 54
+        /// Longer lines get cut off on screen. Nobody reads that far across.
+        public static let longestLine = 5_000
+        public static let freshSeconds = 2.4
+        public static let toastSeconds = 6.0
+        public static let errorSeconds = 12.0
+        public static let stashSize = CGSize(width: 920, height: 600)
+        public static let pullRequestWidth: CGFloat = 660
+        public static let menuWidth: CGFloat = 500
+        public static let menuListHeight: CGFloat = 424
+        public static let avatar: CGFloat = 32
     }
 
     public enum Refresh {
@@ -91,6 +121,9 @@ public enum AppConfig {
         public static let defaultFolders = ["code", "Developer", "Projects", "src", "dev"]
         /// How many folders below each chosen folder to look for repos.
         public static let searchDepth = 3
+        public static let rescanDelay = 0.6
+        /// Clones looked at side by side.
+        public static let parallelScans = 6
         public static let skippedFolders: Set<String> = ["node_modules", "vendor", "Pods", "build", "dist"]
         /// Home folders never probed for clones on first run. Desktop,
         /// Documents and Downloads would each raise a macOS privacy prompt.

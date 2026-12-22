@@ -6,7 +6,7 @@ import Foundation
 public actor SyntaxHighlighter {
     public static let shared = SyntaxHighlighter(EditorSetup.installed)
 
-    private let editor: EditorSetup?
+    let editor: EditorSetup?
     private let registry: GrammarRegistry
     private var themes: [Bool: SyntaxTheme] = [:]
 
@@ -109,5 +109,46 @@ private struct RubyNames {
             guard let style, match.range.upperBound <= styles.count, !styles[match.range.location].isText else { continue }
             for index in match.range.location..<match.range.upperBound { styles[index].style = style }
         }
+    }
+}
+
+/// Both versions of a file, colored by line number.
+public struct FileStyles: Sendable {
+    let old: [Int: [StyleRun]]
+    let new: [Int: [StyleRun]]
+
+    public func runs(for cell: DiffCell) -> [StyleRun]? {
+        cell.isOld ? cell.line.old.flatMap { old[$0] } : cell.line.new.flatMap { new[$0] }
+    }
+}
+
+extension SyntaxHighlighter {
+    public func styles(for file: FileDiff, isDark: Bool) async -> FileStyles? {
+        guard !file.isBinary else { return nil }
+        var (old, new): ([DiffLine], [DiffLine]) = ([], [])
+        for segment in file.segments {
+            switch segment {
+            case .context(let lines):
+                old += lines
+                new += lines
+            case .change(let change):
+                old += change.removed
+                new += change.added
+            case .gap: break
+            }
+        }
+        let hasRemoved = file.changes.contains { !$0.removed.isEmpty }
+        guard let after = await styles(for: new.map(\.text), path: file.path, isDark: isDark) else { return nil }
+        let before = hasRemoved ? await styles(for: old.map(\.text), path: file.oldPath ?? file.path, isDark: isDark) ?? [] : []
+        func byLine(_ lines: [DiffLine], _ runs: [[StyleRun]], _ number: (DiffLine) -> Int?) -> [Int: [StyleRun]] {
+            Dictionary(zip(lines, runs).compactMap { line, runs in number(line).map { ($0, runs) } }, uniquingKeysWith: { $1 })
+        }
+        return FileStyles(old: byLine(old, before, \.old), new: byLine(new, after, \.new))
+    }
+
+    /// The font VS Code is set to, so the code looks the same here.
+    public var fontFamilies: [String] {
+        (editor?.settings["editor.fontFamily"] as? String)?.split(separator: ",")
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " '\"")) } ?? []
     }
 }

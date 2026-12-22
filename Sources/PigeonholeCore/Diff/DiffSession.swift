@@ -1,0 +1,329 @@
+import AppKit
+import Observation
+import PigeonholeDiff
+
+/// What a diff window needs from the rest of the app.
+@MainActor
+struct DiffServices {
+    var client: () async throws -> GitHubClient
+    /// The PR for a branch, once the board knows of one.
+    var pullRequest: (String) -> PullRequest?
+    var places: () -> [Place]
+    /// Something here changed what the board shows.
+    var didChange: () -> Void
+    var openWindow: (DiffTarget) -> Void
+    var openSettings: () -> Void
+    var isDark: () -> Bool
+    var highlighter: SyntaxHighlighter = .shared
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+}
+
+public enum DiffTab: Sendable { case changes, history }
+
+public enum DiffOverlay: Equatable { case goTo, stashes, pullRequest, shortcuts }
+
+/// The line history shows: the branch as a whole, or one commit.
+public enum HistoryPick: Hashable, Sendable {
+    case everything
+    case commit(String)
+}
+
+struct DiffToast: Equatable {
+    let id = UUID()
+    let text: String
+    var isError = false
+    var canUndo = false
+}
+
+/// One diff window: what it's looking at, and everything you can do to it.
+/// Git runs one step at a time, in the order you asked.
+@MainActor
+@Observable
+public final class DiffSession: Identifiable {
+    public let target: DiffTarget
+    public let settings: DiffSettings
+    @ObservationIgnored let services: DiffServices
+    @ObservationIgnored let repository: Repository?
+
+    // MARK: What's here
+
+    public internal(set) var status: RepoStatus?
+    var stashes: [Stash] = []
+    var sync = SyncState()
+    var history: [Commit] = []
+    var details: PullRequestDetails?
+    var baseRef: String?
+    var mergeBase: String?
+    /// Nil until the first look at the repo is done.
+    var hasLoaded = false
+
+    // MARK: What you're looking at
+
+    public internal(set) var tab: DiffTab
+    var selectedFile: ChangedFile.ID?
+    var pick: HistoryPick = .everything
+    var pane = DiffPaneModel()
+    var overlay: DiffOverlay?
+    var isSyncOpen = false
+    /// A thread to scroll to when the comments open.
+    var focusedThread: String?
+
+    // MARK: What you're writing
+
+    var message = ""
+    /// Bumped to pull the cursor into the commit box, or out of it.
+    var messageFocus = 0
+    var messageShake = 0
+    var isWritingMessage = false
+    var toast: DiffToast?
+    /// How many git or GitHub steps are waiting or running.
+    var pending = 0
+    var isBusy: Bool { pending > 0 }
+    var isFetching = false
+
+    @ObservationIgnored var lastUndo: (() async throws -> Void)?
+    @ObservationIgnored private var queue: Task<Void, Never>?
+    @ObservationIgnored private var isReloading = false
+    @ObservationIgnored private var needsReload = false
+    @ObservationIgnored private var watcher: RepositoryWatcher?
+    @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private var toastTimer: Task<Void, Never>?
+    @ObservationIgnored var paneTask: Task<Void, Never>?
+    @ObservationIgnored var cachedDiffs: [String: [FileDiff]] = [:]
+    @ObservationIgnored public var onToggleFullScreen: (() -> Void)?
+
+    public nonisolated var id: String { target.id }
+
+    init(target: DiffTarget, settings: DiffSettings, services: DiffServices) {
+        self.target = target
+        self.settings = settings
+        self.services = services
+        repository = target.folder.map(Repository.init(directory:))
+        tab = target.isEditable ? .changes : .history
+    }
+
+    /// The branch that's out right now, which a terminal may have switched.
+    public var branch: String { target.isEditable ? status?.branch ?? target.branch : target.branch }
+
+    var pullRequest: PullRequest? {
+        if branch == target.branch, let known = target.pullRequest { return known }
+        return services.pullRequest(Branch.key(owner: target.owner, repo: target.repo, name: branch))
+    }
+
+    var isOnDefaultBranch: Bool { baseRef.map { $0.hasSuffix("/" + branch) } ?? target.isDefaultBranch }
+
+    // MARK: - Starting and stopping
+
+    public func start(refreshEvery minutes: Int = AppConfig.Refresh.defaultMinutes) {
+        guard ticker == nil else { return }
+        ticker = Task { [weak self] in
+            await self?.reload()
+            await self?.watch()
+            while !Task.isCancelled {
+                await self?.checkForUpdates(quietly: true)
+                try? await Task.sleep(for: .seconds(minutes * 60))
+            }
+        }
+    }
+
+    public func stop() {
+        ticker?.cancel()
+        paneTask?.cancel()
+        toastTimer?.cancel()
+        watcher?.stop()
+        (ticker, watcher) = (nil, nil)
+    }
+
+    private func watch() async {
+        guard target.isEditable, let repository, let git = try? await repository.gitFolders() else { return }
+        watcher = RepositoryWatcher(folders: [repository.directory] + git) { [weak self] in
+            Task { @MainActor in await self?.reload() }
+        }
+    }
+
+    // MARK: - Reading
+
+    /// Reads everything again. Asked for while one is running, it runs once
+    /// more after, so the last thing shown is never stale.
+    func reload() async {
+        needsReload = true
+        guard !isReloading else { return }
+        isReloading = true
+        while needsReload {
+            needsReload = false
+            await read()
+        }
+        isReloading = false
+    }
+
+    private func read() async {
+        guard let repository else {
+            await loadDetails()
+            hasLoaded = true
+            showPane()
+            return
+        }
+        do {
+            let fresh = target.isEditable ? try await repository.status() : nil
+            let branch = fresh?.branch ?? target.branch
+            let ref = target.isEditable ? "HEAD" : await repository.reference(for: target.branch)
+            let base = await repository.baseRef(named: details?.base)
+            let fork = base == nil ? nil : await repository.mergeBase(base!, ref)
+            let commits = try await repository.history(of: ref, base: base)
+            if target.isEditable {
+                let (found, state) = (try await repository.stashes(), try await repository.syncState(branch: fresh?.branch))
+                if found != stashes { stashes = found }
+                if state != sync { sync = state }
+            }
+            baseRef = base
+            mergeBase = fork
+            if commits != history { history = commits }
+            if message.isEmpty, let draft = await repository.mergeMessage() { message = draft }
+            if fresh != status {
+                let old = status
+                status = fresh
+                keepSelection(from: old)
+                if old != nil, old?.fileCount != fresh?.fileCount || old?.branch != branch { services.didChange() }
+            }
+            keepPick()
+            hasLoaded = true
+            showPane()
+        } catch {
+            hasLoaded = true
+            show(error)
+        }
+    }
+
+    func checkForUpdates(quietly: Bool) async {
+        guard !isFetching else { return }
+        isFetching = true
+        defer { isFetching = false }
+        async let details: Void = loadDetails()
+        if let repository, !target.owner.isEmpty {
+            do {
+                try await repository.fetch()
+                await reload()
+            } catch where !quietly {
+                show(error)
+            } catch {}
+        }
+        await details
+        if !quietly, toast?.isError != true { show("Up to date with GitHub") }
+    }
+
+    func loadDetails() async {
+        guard let pr = pullRequest else { return }
+        do {
+            let fresh = try await services.client().fetchDetails(owner: pr.owner, repo: pr.repo, number: pr.number)
+            guard fresh != details else { return }
+            details = fresh
+            if case .gitHub = target.source {
+                history = fresh.commits
+                cachedDiffs["pr"] = nil
+                keepPick()
+            }
+            showPane()
+        } catch {
+            if !hasLoaded || overlay == .pullRequest || target.source == .gitHub { show(error) }
+        }
+    }
+
+    // MARK: - Files
+
+    var staged: [ChangedFile] { status?.staged ?? [] }
+    var work: [ChangedFile] { status?.work ?? [] }
+    var files: [ChangedFile] { staged + work }
+    var file: ChangedFile? { files.first { $0.id == selectedFile } }
+
+    func select(_ file: ChangedFile) {
+        guard file.id != selectedFile else { return }
+        selectedFile = file.id
+        pane.current = nil
+        showPane()
+    }
+
+    /// When the open file leaves its list, the one that took its place opens,
+    /// so staging your way down a list needs no extra keys.
+    private func keepSelection(from old: RepoStatus?) {
+        guard file == nil else { return }
+        let was = old.map { $0.staged + $0.work } ?? []
+        guard let gone = was.first(where: { $0.id == selectedFile }) else {
+            selectedFile = (work.first ?? staged.first)?.id
+            return
+        }
+        let (before, now) = gone.side == .staged ? (old?.staged ?? [], staged) : (old?.work ?? [], work)
+        let index = before.firstIndex(of: gone) ?? 0
+        let next = now.isEmpty ? files.first { $0.path == gone.path } ?? files.first : now[min(index, now.count - 1)]
+        selectedFile = next?.id
+        pane.current = nil
+    }
+
+    // MARK: - History
+
+    var ownCommits: [Commit] { history.filter(\.isOwn) }
+
+    func select(_ pick: HistoryPick) {
+        guard pick != self.pick else { return }
+        self.pick = pick
+        pane.current = nil
+        showPane()
+    }
+
+    var pickedCommit: Commit? {
+        guard case .commit(let id) = pick else { return nil }
+        return history.first { $0.id == id }
+    }
+
+    /// The branch as a whole only means something once it has commits.
+    private func keepPick() {
+        if case .commit = pick, pickedCommit != nil { return }
+        if ownCommits.isEmpty, let first = history.first {
+            pick = .commit(first.id)
+        } else {
+            pick = .everything
+        }
+    }
+
+    // MARK: - Doing things
+
+    /// Runs after whatever's already going. `undo` in the result becomes
+    /// what ⌘Z takes back.
+    func enqueue(_ work: @escaping () async throws -> Void) {
+        let before = queue
+        pending += 1
+        queue = Task { [weak self] in
+            await before?.value
+            guard let self else { return }
+            do { try await work() } catch { self.show(error) }
+            await self.reload()
+            self.pending -= 1
+        }
+    }
+
+    /// For checks: waits until everything asked for has happened.
+    func settle() async {
+        await queue?.value
+        await reload()
+        await paneTask?.value
+    }
+
+    func show(_ text: String, undo: (() async throws -> Void)? = nil) {
+        if undo != nil { lastUndo = undo }
+        present(DiffToast(text: text, canUndo: undo != nil), seconds: AppConfig.Diff.toastSeconds)
+    }
+
+    func show(_ error: Error) {
+        if error is CancellationError { return }
+        present(DiffToast(text: AppState.describe(error), isError: true), seconds: AppConfig.Diff.errorSeconds)
+    }
+
+    private func present(_ new: DiffToast, seconds: Double) {
+        toast = new
+        toastTimer?.cancel()
+        toastTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, self?.toast?.id == new.id else { return }
+            self?.toast = nil
+        }
+    }
+}

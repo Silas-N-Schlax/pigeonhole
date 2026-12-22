@@ -1,0 +1,373 @@
+import AppKit
+import PigeonholeDiff
+
+extension DiffSession {
+    // MARK: - Commands
+
+    public func perform(_ command: DiffCommand) {
+        switch command {
+        case .nextFile: moveFile(by: 1)
+        case .previousFile: moveFile(by: -1)
+        case .nextChange: moveChange(by: 1)
+        case .previousChange: moveChange(by: -1)
+        case .stageFile: if tab == .changes, let file { toggle(file) }
+        case .stageChange: if let current = pane.current { toggle(current) }
+        case .stageAll: stageAll()
+        case .discardFile: if tab == .changes, let file, file.side == .work { discard([file]) }
+        case .undoChange: if let current = pane.current { discard(current) }
+        case .openInEditor: openInEditor()
+        case .undoLast: undoLast()
+        case .message: focusMessage()
+        case .commit: commit()
+        case .amend: amend()
+        case .reset: uncommit()
+        case .sync: if target.isEditable { isSyncOpen.toggle() }
+        case .push: push()
+        case .pull: pull()
+        case .stashes: if target.isEditable { toggle(.stashes) }
+        case .pullRequest: if pullRequest != nil { toggle(.pullRequest) }
+        case .goTo: toggle(.goTo)
+        case .changes: show(.changes)
+        case .history: show(.history)
+        case .wholeFile:
+            settings.showsWholeFile.toggle()
+            pane.layout.opened = []
+            relayout()
+        case .sideBySide:
+            settings.isSplit.toggle()
+            relayout()
+        case .wrap: settings.wraps.toggle()
+        case .fullScreen: onToggleFullScreen?()
+        case .settings: services.openSettings()
+        case .shortcuts: toggle(.shortcuts)
+        }
+    }
+
+    /// The key that opened something closes it too.
+    func toggle(_ overlay: DiffOverlay) {
+        isSyncOpen = false
+        focusedThread = nil
+        self.overlay = self.overlay == overlay ? nil : overlay
+        if self.overlay == .pullRequest { Task { await loadDetails() } }
+    }
+
+    func show(_ tab: DiffTab) {
+        guard tab != self.tab, tab == .history || target.isEditable else { return }
+        self.tab = tab
+        pane.current = nil
+        showPane()
+    }
+
+    // MARK: - Moving
+
+    private func moveFile(by step: Int) {
+        if tab == .history {
+            guard !pane.files.isEmpty else { return }
+            let index = max(0, min(pane.files.count - 1, (pane.current?.file ?? 0) + step))
+            jump(toFile: index)
+            return
+        }
+        let files = files
+        guard !files.isEmpty else { return }
+        let index = files.firstIndex { $0.id == selectedFile } ?? (step > 0 ? -1 : files.count)
+        select(files[max(0, min(files.count - 1, index + step))])
+    }
+
+    func jump(toFile index: Int) {
+        pane.current = pane.changes.first { $0.file == index } ?? ChangeRef(file: index, change: 0)
+        pane.show(.file(index))
+    }
+
+    /// Goes round inside the file, and never on to the next one.
+    private func moveChange(by step: Int) {
+        let file = pane.current?.file ?? 0
+        let changes = pane.changes.filter { $0.file == file }
+        guard !changes.isEmpty else { return }
+        let index = changes.firstIndex { $0 == pane.current } ?? (step > 0 ? -1 : 0)
+        let next = changes[(index + step + changes.count) % changes.count]
+        pane.current = next
+        pane.show(.change(next))
+    }
+
+    // MARK: - Staging
+
+    /// Marks, resolves and other in-between states stage like any change.
+    func toggle(_ file: ChangedFile) {
+        guard let repository, target.isEditable else { return }
+        enqueue { file.side == .staged ? try await repository.unstage(file) : try await repository.stage(file) }
+    }
+
+    func stageAll() {
+        guard let repository, target.isEditable, !work.isEmpty else { return }
+        enqueue { try await repository.stageAll() }
+    }
+
+    func unstageAll() {
+        guard let repository, target.isEditable, !staged.isEmpty else { return }
+        enqueue { try await repository.unstageAll() }
+    }
+
+    /// The change and the file it's in, as shown. Git refuses the patch if
+    /// the file has moved on since.
+    private func resolve(_ ref: ChangeRef) -> (file: ChangedFile, diff: FileDiff, change: Change)? {
+        guard tab == .changes, target.isEditable, let file, let diff = pane.files.first, diff.path == file.path,
+              let change = diff.changes.first(where: { $0.id == ref.change }) else { return nil }
+        return (file, diff, change)
+    }
+
+    func toggle(_ ref: ChangeRef) {
+        guard let repository, let (file, diff, change) = resolve(ref) else { return }
+        // Part of a new or conflicted file isn't something git can take.
+        if file.isUntracked || file.status == .conflicted { return toggle(file) }
+        enqueue {
+            file.side == .staged ? try await repository.unstage(change, of: diff) : try await repository.stage(change, of: diff)
+        }
+    }
+
+    // MARK: - Discarding
+
+    func discard(_ files: [ChangedFile]) {
+        guard let repository, target.isEditable, !files.isEmpty else { return }
+        enqueue { [weak self] in
+            let undo = try await repository.discard(files)
+            let what = files.count == 1 ? files[0].name : plural(files.count, "file")
+            self?.show("Discarded \(what)", undo: undo.callAsFunction)
+        }
+    }
+
+    func discard(_ ref: ChangeRef) {
+        guard let repository, let (file, diff, change) = resolve(ref), file.side == .work else { return }
+        if file.isUntracked || file.status == .conflicted { return discard([file]) }
+        enqueue { [weak self] in
+            let undo = try await repository.discard(change, of: diff)
+            self?.show("Undid a change in \(file.name)", undo: undo.callAsFunction)
+        }
+    }
+
+    func undoLast() {
+        guard let undo = lastUndo else { return }
+        lastUndo = nil
+        enqueue { [weak self] in
+            try await undo()
+            self?.show("Put back")
+        }
+    }
+
+    // MARK: - Committing
+
+    var canCommit: Bool { target.isEditable && status?.isClean == false }
+
+    func focusMessage() {
+        guard target.isEditable else { return }
+        if tab != .changes { show(.changes) }
+        messageFocus += 1
+    }
+
+    func commit() {
+        guard let repository, target.isEditable, tab == .changes, !isBusy else { return }
+        guard canCommit else { return show(GitFailure("Nothing to commit")) }
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            messageShake += 1
+            if !isWritingMessage { messageFocus += 1 }
+            return
+        }
+        let branch = branch
+        enqueue { [weak self] in
+            let undo = try await repository.commit(text)
+            self?.message = ""
+            self?.show("Committed to \(branch)") {
+                try await undo()
+                if self?.message.isEmpty == true { self?.message = text }
+            }
+            self?.services.didChange()
+        }
+    }
+
+    func amend() {
+        guard let repository, target.isEditable, !isBusy else { return }
+        let text = message
+        enqueue { [weak self] in
+            let undo = try await repository.amend(message: text)
+            self?.message = ""
+            self?.show("Added to the last commit") {
+                try await undo()
+                if self?.message.isEmpty == true { self?.message = text }
+            }
+        }
+    }
+
+    func uncommit() {
+        guard let repository, target.isEditable, !isBusy else { return }
+        enqueue { [weak self] in
+            let (text, undo) = try await repository.undoLastCommit()
+            let filled = self?.message.isEmpty == true
+            if filled { self?.message = text }
+            self?.show("Undid the last commit. Its changes are staged") {
+                try await undo()
+                if filled, self?.message == text { self?.message = "" }
+            }
+        }
+    }
+
+    // MARK: - Syncing
+
+    func push() {
+        guard let repository, target.isEditable, !isBusy else { return }
+        guard !sync.outgoing.isEmpty || !sync.isPublished else { return show("Nothing to push") }
+        let (count, branch) = (sync.outgoing.count, branch)
+        enqueue { [weak self] in
+            try await repository.push(branch: branch)
+            self?.isSyncOpen = false
+            self?.lastUndo = nil
+            self?.show(count == 0 ? "\(branch) is on GitHub" : "Pushed \(plural(count, "commit"))")
+            self?.services.didChange()
+            await self?.loadDetails()
+        }
+    }
+
+    func pull() {
+        guard let repository, target.isEditable, !isBusy else { return }
+        let branch = branch
+        enqueue { [weak self] in
+            try await repository.pull(branch: branch)
+            self?.isSyncOpen = false
+            self?.lastUndo = nil
+            self?.show("Up to date with GitHub")
+        }
+    }
+
+    func pullThenPush() {
+        pull()
+        guard let repository else { return }
+        let branch = branch
+        enqueue { [weak self] in
+            guard let self, self.toast?.isError != true else { return }
+            try await repository.push(branch: branch)
+            self.show("Pulled, then pushed")
+            self.services.didChange()
+        }
+    }
+
+    // MARK: - Stashes
+
+    func stash(named name: String) {
+        guard let repository, target.isEditable else { return }
+        enqueue { [weak self] in
+            let undo = try await repository.stash(named: name)
+            self?.show("Stashed", undo: undo.callAsFunction)
+        }
+    }
+
+    func unstash(_ stash: Stash, keep: Bool) {
+        guard let repository else { return }
+        enqueue { [weak self] in
+            try await repository.unstash(stash, keep: keep)
+            self?.overlay = nil
+            self?.tab = .changes
+            self?.show(keep ? "Applied “\(stash.name)”" : "Popped “\(stash.name)”")
+        }
+    }
+
+    func drop(_ stash: Stash) {
+        guard let repository else { return }
+        enqueue { [weak self] in
+            let undo = try await repository.drop(stash)
+            self?.show("Deleted “\(stash.name)”", undo: undo.callAsFunction)
+        }
+    }
+
+    // MARK: - The pull request
+
+    /// Answers once GitHub has, so the box only empties when it worked.
+    func send(_ work: @escaping (GitHubClient) async throws -> Void) async -> Bool {
+        pending += 1
+        defer { pending -= 1 }
+        do {
+            try await work(services.client())
+            await loadDetails()
+            services.didChange()
+            return true
+        } catch {
+            show(error)
+            return false
+        }
+    }
+
+    func resolve(_ thread: CommentThread) async {
+        _ = await send { try await $0.resolve(thread: thread.id) }
+    }
+
+    func merge(title: String) async -> Bool {
+        guard let details else { return false }
+        let method = mergeMethod
+        let heading = method == .rebase || title.trimmingCharacters(in: .whitespaces).isEmpty ? nil : title
+        let merged = await send { try await $0.merge(details, method: method, title: heading) }
+        if merged { self.details?.state = .merged }
+        return merged
+    }
+
+    /// Your usual way, unless this repo doesn't allow it.
+    var mergeMethod: MergeMethod {
+        let allowed = details?.methods ?? MergeMethod.allCases
+        return allowed.contains(settings.mergeMethod) ? settings.mergeMethod : allowed.first ?? .squash
+    }
+
+    func openThread(_ id: String) {
+        overlay = .pullRequest
+        focusedThread = id
+    }
+
+    func showInDiff(_ thread: CommentThread) {
+        overlay = nil
+        tab = .history
+        pick = .everything
+        paneTask?.cancel()
+        paneTask = Task { [weak self] in
+            await self?.loadPaneThenShow(path: thread.path)
+        }
+    }
+
+    private func loadPaneThenShow(path: String?) async {
+        showPane()
+        let loading = paneTask
+        // Colors keep loading after the files are up, so don't wait for them.
+        while pane.key != "history:\(HistoryPick.everything)", loading?.isCancelled == false {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        if let index = pane.files.firstIndex(where: { $0.path == path }) { jump(toFile: index) }
+    }
+
+    // MARK: - Elsewhere
+
+    func openInEditor(_ file: ChangedFile? = nil) {
+        guard let repository else { return }
+        let path = file?.path ?? (tab == .changes ? self.file?.path : pane.current.map { pane.files[$0.file].path })
+        guard let path else { return }
+        let url = repository.directory.appendingPathComponent(path)
+        guard FileManager.default.fileExists(atPath: url.path) else { return show(GitFailure("\(FilePath.name(path)) isn’t in this folder")) }
+        let line = file == nil ? pane.current.flatMap { ref in
+            pane.files.indices.contains(ref.file) ? pane.files[ref.file].changes.first { $0.id == ref.change }?.added.first?.new : nil
+        } : nil
+        services.openURL(Editor.link(to: url, line: line))
+    }
+
+    func openOnGitHub() {
+        if let url = details?.url ?? pullRequest?.url { services.openURL(url) }
+    }
+}
+
+enum Editor {
+    /// Opens at the line in VS Code when it's here, and in whatever app you
+    /// use for the file when it isn't.
+    @MainActor
+    static func link(to file: URL, line: Int?) -> URL {
+        let probe = URL(string: "vscode://file")!
+        guard NSWorkspace.shared.urlForApplication(toOpen: probe) != nil else { return file }
+        var parts = URLComponents()
+        parts.scheme = "vscode"
+        parts.host = "file"
+        parts.path = file.path + (line.map { ":\($0)" } ?? "")
+        return parts.url ?? file
+    }
+}

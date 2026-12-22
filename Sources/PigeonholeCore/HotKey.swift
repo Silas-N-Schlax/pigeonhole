@@ -21,6 +21,12 @@ public struct HotKey: Codable, Equatable {
         key: "P"
     )
 
+    public static let diffWindows = HotKey(
+        keyCode: UInt32(kVK_ANSI_G),
+        modifiers: UInt32(cmdKey | optionKey),
+        key: "G"
+    )
+
     /// In the order macOS menus print them: ⌃⌥⇧⌘.
     public var display: String {
         var text = ""
@@ -55,36 +61,49 @@ public struct HotKey: Codable, Equatable {
     ]
 }
 
+/// The shortcuts that work from any app.
 @MainActor
 public final class HotKeyCenter {
+    public enum Slot: UInt32, CaseIterable { case board = 1, diffWindows }
+
     public static let shared = HotKeyCenter()
 
-    public var onPress: (() -> Void)?
-    private var hotKeyRef: EventHotKeyRef?
+    public var onPress: ((Slot) -> Void)?
+    private var keys: [Slot: HotKey] = [:]
+    private var registered: [Slot: EventHotKeyRef] = [:]
     private var handlerInstalled = false
 
-    /// Replaces whatever was registered. False when another app already owns
+    /// Replaces whatever the slot had. False when another app already owns
     /// the combination.
     @discardableResult
-    public func register(_ key: HotKey) -> Bool {
-        suspend()
+    public func register(_ key: HotKey, for slot: Slot) -> Bool {
+        keys[slot] = key
+        return claim(slot)
+    }
+
+    private func claim(_ slot: Slot) -> Bool {
+        release(slot)
         installHandler()
+        guard let key = keys[slot] else { return false }
         var ref: EventHotKeyRef?
-        let id = EventHotKeyID(signature: 0x5047_484C, id: 1) // "PGHL"
+        let id = EventHotKeyID(signature: 0x5047_484C, id: slot.rawValue) // "PGHL"
         let status = RegisterEventHotKey(
             key.keyCode, key.modifiers, id, GetApplicationEventTarget(), 0, &ref
         )
         guard status == noErr else { return false }
-        hotKeyRef = ref
+        registered[slot] = ref
         return true
     }
 
-    /// Lets the settings recorder hear the current shortcut instead of the
-    /// board toggling while you're trying to type it.
-    public func suspend() {
-        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
-        hotKeyRef = nil
+    private func release(_ slot: Slot) {
+        if let ref = registered.removeValue(forKey: slot) { UnregisterEventHotKey(ref) }
     }
+
+    /// Lets the settings recorder hear the current shortcuts instead of
+    /// them going off while you're trying to type one.
+    public func suspend() { Slot.allCases.forEach(release) }
+
+    public func resume() { keys.keys.forEach { _ = claim($0) } }
 
     private func installHandler() {
         guard !handlerInstalled else { return }
@@ -92,9 +111,15 @@ public final class HotKeyCenter {
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var id = EventHotKeyID()
+            GetEventParameter(
+                event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                nil, MemoryLayout<EventHotKeyID>.size, nil, &id
+            )
+            guard let slot = Slot(rawValue: id.id) else { return noErr }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { HotKeyCenter.shared.onPress?() }
+                MainActor.assumeIsolated { HotKeyCenter.shared.onPress?(slot) }
             }
             return noErr
         }, 1, &spec, nil, nil)

@@ -1,0 +1,301 @@
+import Foundation
+@testable import PigeonholeCore
+@testable import PigeonholeDiff
+
+private final class DiffGitHub: GitHubClient, @unchecked Sendable {
+    var details: PullRequestDetails?
+    var sent: [String] = []
+    var refuses = false
+
+    func fetchBoard() async throws -> Board { Board(viewer: "sam", mine: [], reviews: []) }
+    func fetchRepos() async throws -> RepoCatalog { .empty }
+    func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails {
+        guard let details else { throw GitHubError.http(404) }
+        return details
+    }
+    func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] {
+        DiffParser.parse(Data("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n".utf8))
+    }
+    func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff] {
+        try await fetchDiff(owner: owner, repo: repo, number: 0)
+    }
+    private func note(_ text: String) throws {
+        if refuses { throw GitHubError.graphQL("No thanks") }
+        sent.append(text)
+    }
+    func reply(to thread: String, body: String) async throws { try note("reply \(thread) \(body)") }
+    func comment(on pullRequest: String, body: String) async throws { try note("comment \(body)") }
+    func resolve(thread: String) async throws { try note("resolve \(thread)") }
+    func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws {
+        try note("merge \(method.rawValue) \(title ?? "-") \(pullRequest.headCommit)")
+    }
+}
+
+private func pullRequest(author: String = "sam", branch: String = "menus") -> PullRequest {
+    PullRequest(
+        id: "PR1", number: 7, title: "Event menus", url: URL(string: "https://github.com/acme/web/pull/7")!,
+        owner: "acme", repo: "web", branch: branch, author: author, isDraft: false, updatedAt: base,
+        reviewDecision: nil, pendingReviewers: 0, approvals: 0, unresolvedThreads: 0, checks: .passing, additions: 1, deletions: 1
+    )
+}
+
+private func details(
+    state: PullRequestDetails.State = .open, draft: Bool = false, mergeable: PullRequestDetails.Mergeable = .yes,
+    mergeState: String = "CLEAN", decision: ReviewDecision? = nil, checks: CheckState = .passing,
+    reviewers: [Reviewer] = [], methods: [MergeMethod] = MergeMethod.allCases, canMerge: Bool = true
+) -> PullRequestDetails {
+    PullRequestDetails(
+        id: "PR1", number: 7, title: "Event menus", body: "", url: URL(string: "https://github.com/acme/web/pull/7")!,
+        state: state, isDraft: draft, createdAt: base, author: Person(login: "sam"), base: "main", head: "menus", headCommit: "abc",
+        mergeable: mergeable, mergeState: mergeState, reviewDecision: decision, checks: checks, reviewers: reviewers,
+        commits: [Commit(id: "abc", shortID: "abc", subject: "Add menus", author: "sam", email: "", date: base, isPushed: true, isOwn: true)],
+        methods: methods, canMerge: canMerge
+    )
+}
+
+@MainActor
+private func session(_ target: DiffTarget, github: DiffGitHub = DiffGitHub(), pr: PullRequest? = nil) -> DiffSession {
+    let defaults = UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!
+    return DiffSession(target: target, settings: DiffSettings(defaults), services: DiffServices(
+        client: { github }, pullRequest: { _ in pr }, places: { [] }, didChange: {}, openWindow: { _ in }, openSettings: {},
+        isDark: { true }, highlighter: SyntaxHighlighter(nil), openURL: { _ in }
+    ))
+}
+
+@MainActor
+private func session(in repo: ScratchRepo) -> DiffSession {
+    session(DiffTarget(owner: "acme", repo: "web", branch: "main", source: .checkout(repo.url)))
+}
+
+@MainActor
+func sessionChecks() async {
+    await check("staging down a list opens the next file, and changes stage one at a time") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        for name in ["a", "b", "c"] { try scratch.write("\(name).txt", lines(1...20)) }
+        try scratch.commit("Start")
+        for name in ["a", "b", "c"] { try scratch.write("\(name).txt", lines(1...20, changing: [3: "x", 15: "y"])) }
+        let window = session(in: scratch)
+        await window.settle()
+        expect(window.file?.path == "a.txt" && window.pane.changes.count == 2, "opens the first file")
+        expect(window.pane.current?.change == 0, "on its first change")
+        window.perform(.nextChange)
+        expect(window.pane.current?.change == 1, "down goes to the second")
+        window.perform(.nextChange)
+        expect(window.pane.current?.change == 0 && window.file?.path == "a.txt", "then wraps, in the same file")
+        window.perform(.stageFile)
+        await window.settle()
+        expect(window.staged.map(\.path) == ["a.txt"] && window.file?.id == "work|b.txt", "\(window.file?.id ?? "-")")
+        window.perform(.stageChange)
+        await window.settle()
+        expect(window.staged.map(\.path) == ["a.txt", "b.txt"] && window.file?.id == "work|b.txt", "half of b is staged")
+        expect(window.pane.changes.count == 1, "one change left")
+        window.perform(.undoChange)
+        await window.settle()
+        expect(window.work.map(\.path) == ["c.txt"] && window.toast?.canUndo == true, "undid the other half")
+        window.perform(.undoLast)
+        await window.settle()
+        expect(window.work.map(\.path) == ["b.txt", "c.txt"], "and put it back")
+        window.perform(.nextFile)
+        window.perform(.nextFile)
+        window.perform(.nextFile)
+        expect(window.file?.path == "c.txt", "stops at the last file")
+        window.stop()
+    }
+
+    await check("commit, reset and amend, each undoable, with the message kept") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.write("a.txt", "2\n")
+        try scratch.write("b.txt", "new\n")
+        let window = session(in: scratch)
+        await window.settle()
+        window.perform(.commit)
+        await window.settle()
+        expect(window.messageShake == 1 && window.history.count == 1, "no message, no commit")
+        window.message = "  Second  "
+        window.perform(.commit)
+        await window.settle()
+        expect(window.history.first?.subject == "Second" && window.message.isEmpty && window.status?.isClean == true, "committed all")
+        window.perform(.undoLast)
+        await window.settle()
+        expect(window.history.count == 1 && window.message == "  Second  ".trimmingCharacters(in: .whitespaces), "undo brings the words back")
+        expect(window.staged.isEmpty && window.work.count == 2, "and nothing is staged, as before")
+        window.perform(.commit)
+        await window.settle()
+        window.perform(.reset)
+        await window.settle()
+        expect(window.history.count == 1 && window.staged.count == 2 && window.message == "Second", "reset leaves it staged")
+        window.perform(.commit)
+        await window.settle()
+        try scratch.write("b.txt", "newer\n")
+        await window.settle()
+        window.perform(.stageAll)
+        await window.settle()
+        window.perform(.amend)
+        await window.settle()
+        expect(window.history.map(\.subject) == ["Second", "Start"], "amend keeps the message")
+        expect(try scratch.sh("show", "HEAD:b.txt") == "newer\n", "and takes what was staged")
+        window.stop()
+    }
+
+    await check("pull, push, and refusing to rewrite what's pushed") {
+        let origin = try ScratchRepo(bare: true)
+        let one = try ScratchRepo(clonedFrom: origin)
+        defer { [origin, one].forEach { $0.remove() } }
+        try one.write("a.txt", "1\n")
+        try one.commit("Start")
+        try one.sh("push", "-q", "-u", "origin", "main")
+        let two = try ScratchRepo(clonedFrom: origin)
+        defer { two.remove() }
+        try two.write("b.txt", "2\n")
+        try two.commit("From elsewhere")
+        try two.sh("push", "-q")
+        try one.write("c.txt", "3\n")
+        try one.commit("From here")
+        let window = session(in: one)
+        await window.checkForUpdates(quietly: true)
+        await window.settle()
+        expect(window.sync.incoming.map(\.subject) == ["From elsewhere"] && window.sync.outgoing.count == 1, "\(window.sync)")
+        expect(window.isOnDefaultBranch, "knows this is main")
+        window.perform(.push)
+        await window.settle()
+        expect(window.toast?.isError == true && window.toast?.text.contains("Pull first") == true, "\(window.toast?.text ?? "-")")
+        window.toast = nil
+        window.pullThenPush()
+        await window.settle()
+        expect(window.sync.incoming.isEmpty && window.sync.outgoing.isEmpty, "\(window.sync)")
+        let count = window.history.count
+        window.perform(.reset)
+        await window.settle()
+        expect(window.history.count == count && window.toast?.isError == true, "won't undo a pushed commit")
+        window.stop()
+    }
+
+    await check("history shows the branch as a whole, then each commit") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.sh("switch", "-q", "-c", "menus")
+        try scratch.write("a.txt", "2\n")
+        try scratch.commit("Two")
+        try scratch.write("b.txt", "b\n")
+        try scratch.commit("Bee")
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .checkout(scratch.url)))
+        await window.settle()
+        window.perform(.history)
+        await window.settle()
+        expect(window.pick == .everything && window.pane.files.map(\.path) == ["a.txt", "b.txt"], "\(window.pane.files.map(\.path))")
+        window.select(.commit(window.ownCommits[1].id))
+        await window.settle()
+        expect(window.pane.files.map(\.path) == ["a.txt"], "one commit's files")
+        expect(!window.isOnDefaultBranch, "a branch isn't main")
+        window.stop()
+        let reader = session(DiffTarget(owner: "acme", repo: "web", branch: "main", source: .branch(in: scratch.url)))
+        await reader.settle()
+        expect(reader.tab == .history && reader.history.count == 1, "another branch reads without checking it out")
+        reader.perform(.commit)
+        reader.perform(.stageAll)
+        reader.perform(.changes)
+        await reader.settle()
+        let current = try scratch.sh("branch", "--show-current")
+        expect(reader.tab == .history && current == "menus\n", "and can't be changed")
+    }
+
+    await check("a PR that isn't on this Mac reads from GitHub, replies, resolves and merges") {
+        let github = DiffGitHub()
+        github.details = details(methods: [.merge, .rebase])
+        let pr = pullRequest()
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub, pullRequest: pr), github: github)
+        await window.settle()
+        expect(window.history.map(\.subject) == ["Add menus"] && window.pane.files.map(\.path) == ["x"], "commits and diff")
+        expect(window.mergeMethod == .merge, "squash isn't allowed here, so the next one")
+        let replied = await window.send { try await $0.reply(to: "T1", body: "Done") }
+        expect(replied && github.sent == ["reply T1 Done"], "\(github.sent)")
+        github.refuses = true
+        let refused = await window.merge(title: "Event menus (#7)")
+        expect(!refused && window.details?.state == .open && window.toast?.text == "No thanks", "a refusal says why")
+        github.refuses = false
+        let merged = await window.merge(title: "Event menus (#7)")
+        expect(merged && window.details?.state == .merged && github.sent.last == "merge MERGE Event menus (#7) abc", "\(github.sent)")
+    }
+
+    check("says whether a PR can merge, and why not") {
+        func reason(_ pr: PullRequestDetails) -> String { (pr.readiness.isReady ? "yes: " : "no: ") + pr.readiness.reason }
+        let (dana, priya) = (Person(login: "Dana"), Person(login: "Priya"))
+        let cases: [(PullRequestDetails, String)] = [
+            (details(decision: .approved, reviewers: [Reviewer(person: dana, verdict: .approved)]), "yes: Dana approved, CI passing"),
+            (details(mergeState: "UNSTABLE", checks: .failing), "yes: CI failing"),
+            (details(checks: .none), "yes: Nothing is in the way"),
+            (details(draft: true, mergeState: "BLOCKED"), "no: It’s still a draft"),
+            (details(mergeable: .conflicting, mergeState: "DIRTY"), "no: It conflicts with main"),
+            (details(mergeState: "BLOCKED", decision: .changesRequested, reviewers: [Reviewer(person: priya, verdict: .changesRequested)]), "no: Priya asked for changes"),
+            (details(mergeState: "BLOCKED", decision: .reviewRequired, reviewers: [Reviewer(person: priya, verdict: .waiting)]), "no: Waiting on Priya"),
+            (details(mergeState: "BLOCKED", decision: .approved, checks: .failing), "no: CI is failing"),
+            (details(mergeState: "BEHIND"), "no: It needs the latest main first"),
+            (details(mergeable: .unknown, mergeState: "UNKNOWN"), "no: GitHub is still checking it"),
+            (details(canMerge: false), "no: You can’t merge in this repo"),
+            (details(state: .merged), "no: It’s on main"),
+        ]
+        for (pr, wanted) in cases { expect(reason(pr) == wanted, "\(reason(pr)), not \(wanted)") }
+    }
+
+    check("reads GitHub's answer about a PR") {
+        let who = #"{"login":"dana","avatarUrl":"https://avatars.githubusercontent.com/u/1"}"#
+        let json = """
+        {"data":{"repository":{"squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,"viewerPermission":"WRITE","pullRequest":{
+        "id":"P","number":7,"title":"T","body":"B","url":"https://github.com/a/b/pull/7","state":"OPEN","isDraft":false,"createdAt":"2026-12-01T10:00:00Z",
+        "headRefOid":"h","baseRefName":"main","headRefName":"x","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","author":null,
+        "reviewRequests":{"nodes":[{"requestedReviewer":{"login":"team","avatarUrl":null}},{"requestedReviewer":null}]},
+        "latestOpinionatedReviews":{"nodes":[{"state":"APPROVED","author":\(who)}]},
+        "comments":{"nodes":[{"id":"c","body":"later","createdAt":"2026-12-03T10:00:00Z","author":\(who)}]},
+        "reviews":{"nodes":[{"id":"r0","body":"","createdAt":"2026-12-01T10:00:00Z","author":\(who)}]},
+        "reviewThreads":{"nodes":[{"id":"t","isResolved":false,"path":"a.rb","line":null,"originalLine":3,"diffSide":"LEFT","viewerCanReply":true,"viewerCanResolve":true,
+          "comments":{"nodes":[{"id":"tc","body":"why","diffHunk":"@@ -1 +1 @@\\n a\\n-  gone","createdAt":"2026-12-02T10:00:00Z","author":null}]}}]},
+        "commits":{"totalCount":120,"nodes":[{"commit":{"oid":"h","abbreviatedOid":"h","messageHeadline":"M","committedDate":"2026-12-01T10:00:00Z","author":{"name":"N","user":null},"statusCheckRollup":{"state":"SUCCESS"}}}]}}}}}
+        """
+        let pr = try GraphQL.decode(DetailsData.self, from: Data(json.utf8)).details!
+        expect(pr.author.login == "ghost" && pr.canMerge && pr.methods == [.squash, .rebase], "basics")
+        expect(pr.threads.map(\.id) == ["t", "c"], "oldest first, empty reviews dropped: \(pr.threads.map(\.id))")
+        expect(pr.threads[0].snippet == "gone" && pr.threads[0].isOnOldSide && pr.unresolvedCount == 1, "the line it's about")
+        expect(pr.reviewers.map(\.verdict) == [.approved, .waiting] && pr.commitCount == 120 && pr.checks == .passing, "\(pr.reviewers)")
+    }
+
+    await check("cards find their folder, and a click does what Settings says") {
+        let folder = URL(fileURLWithPath: "/tmp/web")
+        let mine = pullRequest()
+        let state = AppState(
+            connect: { DiffGitHub() }, defaults: UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!,
+            tagStore: TagStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            scanCheckouts: { _ in [
+                Checkout(directory: folder, owner: "Acme", repo: "Web", branch: "menus", changedFiles: 2),
+                Checkout(directory: URL(fileURLWithPath: "/tmp/site"), owner: "acme", repo: "site", branch: "main", isDefaultBranch: true, changedFiles: 1),
+            ] }
+        )
+        await state.refresh()
+        expect(state.target(for: .pullRequest(mine)).source == .checkout(folder), "matches whatever the case")
+        expect(state.target(for: .pullRequest(pullRequest(branch: "other"))).source == .gitHub, "no folder, so GitHub")
+        let fork = PullRequest(
+            id: "F", number: 9, title: "F", url: mine.url, owner: "acme", repo: "site", branch: "main", author: "stranger", isDraft: false,
+            updatedAt: base, reviewDecision: nil, pendingReviewers: 0, approvals: 0, unresolvedThreads: 0, checks: .none, additions: 0, deletions: 0
+        )
+        expect(state.target(for: .pullRequest(fork)).source == .gitHub, "a fork's main isn't your main")
+        expect(state.visible(in: .inProgress).map(\.title) == ["main"], "edited main gets a card")
+        expect(state.places.map(\.title) == ["main", "menus"], "\(state.places.map(\.title))")
+        var opened: [String] = []
+        state.onOpenDiff = { opened.append($0.branch) }
+        state.open(.pullRequest(mine))
+        expect(opened == ["menus"], "opens the diff by default")
+    }
+
+    check("key presses name the same shortcuts the settings show") {
+        expect(KeyCombo(keyCode: 1, modifiers: [.command, .shift], characters: "S") == KeyCombo("⇧⌘S"), "shifted letters")
+        expect(KeyCombo(keyCode: 44, modifiers: [.shift], characters: "?") == KeyCombo("?"), "no shift on symbols")
+        expect(KeyCombo(keyCode: 125, modifiers: [.command, .numericPad, .function], characters: "\u{F701}") == KeyCombo("⌘↓"), "arrows")
+        expect(KeyCombo(keyCode: 15, modifiers: [.command, .option], characters: "r") == KeyCombo("⌥⌘R"), "option")
+        expect(KeyCombo(keyCode: 53, modifiers: [], characters: "\u{1B}") == nil, "escape isn't yours to bind")
+    }
+}

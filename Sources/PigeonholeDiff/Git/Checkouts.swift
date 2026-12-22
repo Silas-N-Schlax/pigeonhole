@@ -9,14 +9,20 @@ public struct Checkout: Identifiable, Equatable, Sendable {
     public let branch: String
     public let isDefaultBranch: Bool
     public let changedFiles: Int
+    /// When its newest uncommitted file was last saved.
+    public let changedAt: Date?
 
-    public init(directory: URL, owner: String, repo: String, branch: String, isDefaultBranch: Bool = false, changedFiles: Int = 0) {
+    public init(
+        directory: URL, owner: String, repo: String, branch: String,
+        isDefaultBranch: Bool = false, changedFiles: Int = 0, changedAt: Date? = nil
+    ) {
         self.directory = directory
         self.owner = owner
         self.repo = repo
         self.branch = branch
         self.isDefaultBranch = isDefaultBranch
         self.changedFiles = changedFiles
+        self.changedAt = changedAt
     }
 
     public var id: String { directory.path }
@@ -50,11 +56,15 @@ public struct Checkout: Identifiable, Equatable, Sendable {
         let base = await repository.baseRef().map(Self.branchName)
         var found: [Checkout] = []
         for tree in worktrees(list) {
-            let changed = try? await Repository(directory: tree.directory).status().fileCount
-            guard let changed else { continue }
+            guard let status = try? await Repository(directory: tree.directory).status() else { continue }
+            let dates = (status.staged + status.work).compactMap { file -> Date? in
+                let path = tree.directory.appendingPathComponent(file.path).path
+                return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+            }
             found.append(Checkout(
                 directory: tree.directory, owner: owner, repo: repo, branch: tree.branch,
-                isDefaultBranch: tree.branch == base, changedFiles: changed
+                isDefaultBranch: tree.branch == base, changedFiles: status.fileCount,
+                changedAt: dates.max()
             ))
         }
         return found

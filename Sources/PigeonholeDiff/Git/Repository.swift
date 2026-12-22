@@ -130,6 +130,12 @@ public struct Repository: Sendable {
         return nil
     }
 
+    /// Your copy of a branch if you have one, or else GitHub's.
+    public func reference(for branch: String) async -> String {
+        let local = "refs/heads/\(branch)"
+        return await exists(local) ? local : "refs/remotes/origin/\(branch)"
+    }
+
     private func exists(_ ref: String) async -> Bool {
         (try? await git.attempt(["rev-parse", "--verify", "--quiet", ref + "^{commit}"]).status) == 0
     }

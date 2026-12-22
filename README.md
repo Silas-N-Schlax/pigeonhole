@@ -2,7 +2,8 @@
 
 A pigeonhole cabinet is the wall of wooden slots an old mailroom sorted
 letters into. Pigeonhole does the same with your GitHub pull requests, from
-the menu bar.
+the menu bar, and opens each one as a diff you can stage, commit, push and
+merge from.
 
 ![The board, sorting PRs into In progress, In review and Needs action](docs/screenshots/board-mailroom.png)
 
@@ -18,13 +19,16 @@ the menu bar.
 - **Tags** for repos you care about, with a name and color, shown on every
   card. Filter by several at once, or by Untagged. The repo picker lists every repo in
   your account and each of your orgs, searchable and filterable by owner.
-- **Click a card** to open the PR in your browser and copy its branch name.
+- **Click a card** to open its diff. Hold ⌘ (or press ⌘Return) to open it on
+  GitHub and copy its branch name instead. Settings can swap the two.
   Turn on "Copy the ticket key" in Settings to copy a key like KATT-1234
   instead, from the front of the PR title or else the branch; any
   tracker's prefix works, and cards without one still copy the branch. A pushed branch opens GitHub's compare page, ready for its PR; one that
   isn't pushed yet opens its clone in Finder. **⌥⌘P** (changeable) shows or
   hides the board from anywhere, and hiding it hands focus back to the app
   you were in.
+- **Uncommitted work shows.** A card says how many files you've changed but
+  not committed. A default branch gets a card while it has some.
 - **Right click a card**, or select it and press X, to hide it. Hidden cards
   are listed in Settings, where you can bring them back, and U brings back
   the last one straight from the board.
@@ -38,6 +42,40 @@ the menu bar.
   and branches with a commit in that time, show. You can pick 14, 60 or 90 days, a year, or everything.
 - Six themes, two light and four dark, plus six font pairs and three text
   sizes.
+
+## Diff windows
+
+![A diff window with staged and unstaged files beside the whole file](docs/screenshots/diff.png)
+
+One window per folder, so each clone or worktree keeps to its own branch. It
+updates as you save.
+
+- **Stage, undo and commit** by file or by change. Anything you undo can be
+  put back with ⌘Z.
+- **The whole file**, or only the changes, in one column or side by side,
+  colored with your VS Code theme when it's installed.
+- **Sync** pulls and pushes. It never force pushes or switches branches.
+- **History** shows the branch's commits, or everything in the PR at once.
+- **Stashes** open over the window to look through, apply, pop or delete.
+- **The PR's comments** open over it too, to read, reply to and resolve, with
+  the merge button underneath.
+- **⌘K** goes to another branch or PR, a file or a command. **?** lists every
+  shortcut, and Settings can change them. **⌥⌘G** shows or hides the windows
+  from any app.
+
+A PR with no local copy opens read-only, straight from GitHub.
+
+![Two versions side by side](docs/screenshots/diff-side-by-side.png)
+
+![Everything in a PR, with its commits](docs/screenshots/diff-history.png)
+
+![Comments on a PR](docs/screenshots/diff-comments.png)
+
+![Merging a PR, in the Mailroom theme](docs/screenshots/diff-merge.png)
+
+![Stashes](docs/screenshots/diff-stashes.png)
+
+## More of the board
 
 ![The Walnut theme](docs/screenshots/board-walnut.png)
 
@@ -55,16 +93,18 @@ Branches come from the folders picked in Settings (by default `~/code`,
 other folder in your home that holds a clone), searched
 three folders deep for clones with a GitHub `origin`. A branch counts as
 yours when its newest commit's author matches the repo's `user.email`.
-Pigeonhole skips the default branch, branches whose upstream is gone, and
+Pigeonhole skips the default branch unless it has uncommitted work, branches whose upstream is gone, and
 any branch that has had a PR of yours, open, closed or merged. Settings can
 also exclude branches by name with globs like `backup/*` or `*-old`, for
-branches that have no PR. It reads with
-`git for-each-ref` and never fetches, so pushes from other machines show up
-once your clone has fetched them.
+branches that have no PR. The board
+never fetches, so pushes from other machines show up once your clone has
+fetched them. An open diff window does fetch its own clone.
 
-It's read-only. It borrows the GitHub CLI's login, so there's no token to
+The board only reads. A diff window changes your files, your clone or GitHub
+only when you press something that says so. Pigeonhole borrows the GitHub CLI's login, so there's no token to
 create, nothing goes in the Keychain, and one login covers every org you've
-authorized `gh` for. It only ever talks to `api.github.com`.
+authorized `gh` for. It talks to `api.github.com`, to GitHub
+for profile pictures, and to your remotes through your own `git`.
 
 ## Requirements
 

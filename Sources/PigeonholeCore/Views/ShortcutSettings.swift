@@ -9,6 +9,8 @@ struct KeyRecorder: View {
     @Environment(\.typography) private var type
     @State private var recording = false
     @State private var monitor: Any?
+    /// Only one listens at a time.
+    @MainActor private static var stopListening: () -> Void = {}
     let label: String
     /// False when the key can't be used here, so it keeps listening.
     let take: (NSEvent) -> Bool
@@ -32,6 +34,8 @@ struct KeyRecorder: View {
     }
 
     private func start() {
+        Self.stopListening()
+        Self.stopListening = stop
         recording = true
         HotKeyCenter.shared.suspend()
         let window = NSApp.keyWindow
@@ -76,7 +80,7 @@ struct ShortcutsPane: View {
                     let commands = DiffCommand.allCases.filter { $0.group == group }
                     ForEach(commands, id: \.self) { command in
                         if command != commands.first { theme.cardLine.frame(height: 1) }
-                        row(command.title, isChanged: state.diffs.shortcuts.changed[command] != nil, reset: { state.diffs.resetShortcut(command) }) {
+                        row(command.title, isChanged: state.diffs.shortcuts.changed[command] != nil, reset: { if !isGlobal(command.standard) { state.diffs.resetShortcut(command) } }) {
                             KeyRecorder(label: state.diffs.key(for: command)) { take($0, for: command) }
                         }
                     }
@@ -101,16 +105,19 @@ struct ShortcutsPane: View {
         }
     }
 
+    private func isGlobal(_ key: KeyCombo) -> Bool {
+        guard [state.hotKey, state.diffs.hotKey].map(\.combo).contains(key) else { return false }
+        note = "\(key) already works from any app, so it can’t mean something else here."
+        return true
+    }
+
     private func take(_ event: NSEvent, for command: DiffCommand) -> Bool {
         guard let key = KeyCombo(event: event) else { return false }
         guard !Self.reserved.contains(key.text) else {
             note = "\(key) is taken by macOS or text boxes. Try another."
             return false
         }
-        guard ![state.hotKey, state.diffs.hotKey].map(\.display).contains(key.text) else {
-            note = "\(key) already works from any app. Try another."
-            return false
-        }
+        guard !isGlobal(key) else { return false }
         let swapped = state.diffs.setShortcut(key, for: command)
         note = swapped.map { "“\($0.title)” is now \(state.diffs.key(for: $0))." }
         return true
@@ -126,7 +133,7 @@ struct ShortcutsPane: View {
                 note = "\(key.display) is already the other one."
                 return false
             }
-            if let command = state.diffs.shortcuts.command(for: KeyCombo(key.display)) {
+            if let command = state.diffs.shortcuts.command(for: key.combo) {
                 note = "\(key.display) is “\(command.title)” in diff windows. Try another."
                 return false
             }

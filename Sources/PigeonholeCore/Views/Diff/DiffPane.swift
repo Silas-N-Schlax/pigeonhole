@@ -37,7 +37,7 @@ struct DiffPane: View {
             content.side = session.file?.side
         } else if session.pick == .everything {
             content.pins = (session.details?.openThreads ?? []).compactMap { thread in
-                guard let path = thread.path, let line = thread.line, let first = thread.comments.first else { return nil }
+                guard let path = thread.path, let line = session.line(of: thread), let first = thread.comments.first else { return nil }
                 return CommentPin(id: thread.id, path: path, line: line, isOnOldSide: thread.isOnOldSide, author: first.author, count: thread.comments.count)
             }
             content.avatars = AvatarStore.shared.images
@@ -108,6 +108,8 @@ struct DiffPane: View {
         VStack(spacing: 4) {
             if !session.hasLoaded || session.pane.isLoading {
                 ProgressView().controlSize(.small)
+            } else if let error = session.pane.failure ?? (session.history.isEmpty ? session.detailsError : nil) {
+                LoadFailure(text: error, retry: session.retry)
             } else if session.tab == .changes, session.status?.isClean == true {
                 Text("Nothing to commit").font(type.ui(14, .semibold)).foregroundStyle(theme.text)
                 Text("Edits show up here as you save them")
@@ -120,6 +122,23 @@ struct DiffPane: View {
         .font(type.ui(13))
         .foregroundStyle(theme.faint)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Something didn't load, and what to do about it.
+struct LoadFailure: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.typography) private var type
+    let text: String
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(text).font(type.ui(13)).foregroundStyle(theme.dim).multilineTextAlignment(.center)
+            FilledButton(title: "Try again", action: retry)
+        }
+        .frame(maxWidth: 360)
+        .frame(maxWidth: .infinity)
     }
 }
 

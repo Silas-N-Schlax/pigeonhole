@@ -10,14 +10,14 @@ extension Queries {
           id number title body url state isDraft createdAt headRefOid baseRefName headRefName
           mergeable mergeStateStatus reviewDecision
           author { ...who }
-          reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login avatarUrl(size: 80) } ... on Team { login: name avatarUrl(size: 80) } } } }
+          reviewRequests(first: 20) { nodes { requestedReviewer { 
+            ... on User { ...who } ... on Bot { ...who } ... on Mannequin { ...who }
+            ... on Team { login: name teamAvatar: avatarUrl(size: 80) }
+          } } }
           latestOpinionatedReviews(first: 20) { nodes { state author { ...who } } }
-          comments(last: 50) { nodes { id body createdAt author { ...who } } }
-          reviews(last: 50) { nodes { id body createdAt author { ...who } } }
-          reviewThreads(first: 100) { nodes {
-            id isResolved path line originalLine diffSide viewerCanReply viewerCanResolve
-            comments(first: 50) { nodes { id body diffHunk createdAt author { ...who } } }
-          } }
+          comments(last: 100) { nodes { id body createdAt author { ...who } } }
+          reviews(last: 100) { nodes { id body state createdAt author { ...who } } }
+          reviewThreads(first: 100) { ...threads }
           commits(last: 100) { totalCount nodes { commit {
             oid abbreviatedOid messageHeadline committedDate
             author { name user { login avatarUrl(size: 80) } }
@@ -26,7 +26,25 @@ extension Queries {
         }
       }
     }
+    \(fragments)
+    """
+
+    static let moreThreads = """
+    query($id: ID!, $after: String!) {
+      node(id: $id) { ... on PullRequest { reviewThreads(first: 100, after: $after) { ...threads } } }
+    }
+    \(fragments)
+    """
+
+    private static let fragments = """
     fragment who on Actor { login avatarUrl(size: 80) }
+    fragment threads on PullRequestReviewThreadConnection {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id isResolved path line originalLine diffSide viewerCanReply viewerCanResolve
+        comments(first: 100) { nodes { id body diffHunk createdAt author { ...who } } }
+      }
+    }
     """
 
     static let reply = """
@@ -54,9 +72,26 @@ extension Queries {
 
 extension GitHubAPI {
     public func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails {
-        let data: DetailsData = try await post(Queries.pullRequest, variables: ["owner": owner, "repo": repo, "number": number])
-        guard let details = data.details else { throw GitHubError.graphQL("GitHub couldn’t find that PR") }
+        let reply = try await send(Queries.pullRequest, variables: ["owner": owner, "repo": repo, "number": number])
+        let data = try GraphQL.decode(DetailsData.self, from: reply)
+        guard var details = data.details else {
+            // Says so when an org wants single sign-on, for one.
+            throw GitHubError.graphQL(Self.refusal(in: reply) ?? "GitHub couldn’t find that PR")
+        }
+        var next = data.nextThreads
+        for _ in 1..<AppConfig.Search.maxThreadPages {
+            guard let after = next else { break }
+            let more: MoreThreads = try await post(Queries.moreThreads, variables: ["id": details.id, "after": after])
+            details.threads += more.node?.reviewThreads.threads ?? []
+            next = more.node?.reviewThreads.next
+        }
+        details.threads.sort { $0.comments[0].date < $1.comments[0].date }
         return details
+    }
+
+    private static func refusal(in data: Data) -> String? {
+        struct Reply: Decodable { let errors: [GraphQL.Message]? }
+        return (try? JSONDecoder().decode(Reply.self, from: data))?.errors?.first?.message
     }
 
     public func reply(to thread: String, body: String) async throws {
@@ -78,10 +113,7 @@ extension GitHubAPI {
     /// Unlike a read, half an answer here means it didn't happen.
     private func change(_ query: String, _ variables: [String: String]) async throws {
         let data = try await send(query, variables: variables)
-        struct Reply: Decodable { let errors: [GraphQL.Message]? }
-        if let message = try JSONDecoder().decode(Reply.self, from: data).errors?.first?.message {
-            throw GitHubError.graphQL(message)
-        }
+        if let message = Self.refusal(in: data) { throw GitHubError.graphQL(message) }
     }
 
     public func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] {
@@ -103,8 +135,9 @@ struct DetailsData: Decodable {
     struct Who: Decodable {
         let login: String?
         let avatarUrl: URL?
+        let teamAvatar: URL?
 
-        var person: Person { login.map { Person(login: $0, avatar: avatarUrl) } ?? .ghost }
+        var person: Person { login.map { Person(login: $0, avatar: avatarUrl ?? teamAvatar) } ?? .ghost }
     }
 
     struct Request: Decodable { let requestedReviewer: Who? }
@@ -120,6 +153,7 @@ struct DetailsData: Decodable {
         let createdAt: Date
         let author: Who?
         let diffHunk: String?
+        let state: String?
 
         var comment: Comment { Comment(id: id, author: author?.person ?? .ghost, body: body, date: createdAt) }
     }
@@ -145,6 +179,14 @@ struct DetailsData: Decodable {
                 comments: comments.items.map(\.comment)
             )
         }
+    }
+
+    struct Threads: Decodable {
+        let pageInfo: RepoPage.PageInfo?
+        let nodes: [Lossy<Thread>]
+
+        var threads: [CommentThread] { nodes.compactMap(\.value?.thread).filter { !$0.comments.isEmpty } }
+        var next: String? { pageInfo?.hasNextPage == true ? pageInfo?.endCursor : nil }
     }
 
     struct CommitNode: Decodable {
@@ -190,7 +232,7 @@ struct DetailsData: Decodable {
         let latestOpinionatedReviews: Nodes<Review>
         let comments: Nodes<Note>
         let reviews: Nodes<Note>
-        let reviewThreads: Nodes<Thread>
+        let reviewThreads: Threads
         let commits: Commits
     }
 
@@ -204,10 +246,12 @@ struct DetailsData: Decodable {
 
     let repository: Repository?
 
+    var nextThreads: String? { repository?.pullRequest?.reviewThreads.next }
+
     var details: PullRequestDetails? {
         guard let repository, let node = repository.pullRequest else { return nil }
         let commits = node.commits.nodes.compactMap(\.value?.commit)
-        let asked = node.reviewRequests.items.compactMap(\.requestedReviewer?.person)
+        let asked = node.reviewRequests.items.compactMap(\.requestedReviewer).filter { $0.login != nil }.map(\.person)
         let reviewed = node.latestOpinionatedReviews.items.compactMap { review -> Reviewer? in
             let person = review.author?.person ?? .ghost
             // Asked again since, so the old verdict no longer stands.
@@ -219,9 +263,10 @@ struct DetailsData: Decodable {
             }
         }
         // A review's own message isn't a thread, but reads like a comment.
-        let notes = (node.comments.items + node.reviews.items.filter { !$0.body.isEmpty })
+        // One you haven't submitted yet isn't for anyone to see.
+        let notes = (node.comments.items + node.reviews.items.filter { !$0.body.isEmpty && $0.state != "PENDING" })
             .map { CommentThread(id: $0.id, comments: [$0.comment]) }
-        let threads = (notes + node.reviewThreads.items.map(\.thread).filter { !$0.comments.isEmpty })
+        let threads = (notes + node.reviewThreads.threads)
             .sorted { $0.comments[0].date < $1.comments[0].date }
         let methods: [MergeMethod] = [
             repository.squashMergeAllowed ? .squash : nil, repository.mergeCommitAllowed ? .merge : nil,
@@ -246,4 +291,10 @@ struct DetailsData: Decodable {
             canMerge: ["ADMIN", "MAINTAIN", "WRITE"].contains(repository.viewerPermission ?? "")
         )
     }
+}
+
+struct MoreThreads: Decodable {
+    struct Node: Decodable { let reviewThreads: DetailsData.Threads }
+
+    let node: Node?
 }

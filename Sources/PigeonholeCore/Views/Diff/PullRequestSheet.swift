@@ -11,7 +11,9 @@ struct PullRequestSheet: View {
     var body: some View {
         SheetScrim(close: { session.overlay = nil }) {
             Group {
-                if let pr = session.details { sheet(pr) } else {
+                if let pr = session.details { sheet(pr) } else if let error = session.detailsError {
+                    LoadFailure(text: error, retry: session.retry).frame(height: 220)
+                } else {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity).frame(height: 220)
                 }
             }
@@ -40,7 +42,7 @@ struct PullRequestSheet: View {
                         }
                         if pr.state == .open {
                             rule
-                            ReplyBox(session: session, key: "pr", prompt: "Add a comment", verb: "Comment") { try await $0.comment(on: pr.id, body: $1) }
+                            ReplyBox(session: session, key: pr.id, prompt: "Add a comment", verb: "Comment") { try await $0.comment(on: pr.id, body: $1) }
                                 .padding(.vertical, 18)
                         }
                     }
@@ -66,7 +68,7 @@ struct PullRequestSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(pr.title).font(type.ui(16, .semibold)).foregroundStyle(theme.text).lineLimit(2)
                 HStack(spacing: 7) {
-                    Text("\(session.target.repoLabel) #\(String(pr.number))")
+                    Text("\(session.pullRequest?.fullRepo ?? session.target.repoLabel) #\(String(pr.number))")
                     if pr.checks != .none {
                         Dot(color: theme.dot(pr.checks))
                         Text(["CI passing", "CI running", "CI failing"][[.passing, .running, .failing].firstIndex(of: pr.checks) ?? 0]).font(type.ui(12))
@@ -242,8 +244,12 @@ private struct ReplyBox: View {
     private func submit() {
         guard !isBlank, !session.isBusy else { return }
         let text = draft
+        // Busy from this moment, so a double press can't send it twice.
+        session.pending += 1
         Task {
-            guard await session.send({ try await send($0, text) }) else { return }
+            defer { session.pending -= 1 }
+            // What you've typed since it left isn't sent yet.
+            guard await session.send({ try await send($0, text) }), session.drafts[key] == text else { return }
             session.drafts[key] = nil
             if session.replyingTo == key { session.replyingTo = nil }
         }
@@ -259,7 +265,7 @@ private struct MergeFooter: View {
 
     var body: some View {
         Group {
-            if session.isConfirmingMerge, pr.state == .open { confirm } else { summary }
+            if session.isConfirmingMerge, pr.readiness.isReady { confirm } else { summary }
         }
         .padding(EdgeInsets(top: 14, leading: 22, bottom: 14, trailing: 16))
         .overlay(alignment: .top) { theme.line.frame(height: 1) }
@@ -299,7 +305,7 @@ private struct MergeFooter: View {
 
     private var mergeButton: some View {
         HStack(spacing: 1) {
-            Button { startMerge() } label: {
+            Button { session.startMerge() } label: {
                 Text(session.mergeMethod.title).font(type.ui(13, .semibold)).padding(.horizontal, 15).frame(height: 34)
                     .background(UnevenRoundedRectangle(topLeadingRadius: 9, bottomLeadingRadius: 9, style: .continuous).fill(theme.accent))
                     .contentShape(Rectangle())
@@ -317,12 +323,6 @@ private struct MergeFooter: View {
         .foregroundStyle(theme.accentText)
         .disabled(session.isBusy)
         .fixedSize()
-    }
-
-    private func startMerge() {
-        session.isMergeMenuOpen = false
-        session.mergeTitle = "\(pr.title) (#\(pr.number))"
-        session.isConfirmingMerge = true
     }
 
     private var confirm: some View {
@@ -354,6 +354,10 @@ private struct MergeFooter: View {
 
     private func merge() {
         guard !session.isBusy else { return }
-        Task { if await session.merge(title: session.mergeTitle) { session.isConfirmingMerge = false } }
+        session.pending += 1
+        Task {
+            defer { session.pending -= 1 }
+            if await session.merge(title: session.mergeTitle) { session.isConfirmingMerge = false }
+        }
     }
 }

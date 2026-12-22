@@ -7,11 +7,12 @@ enum Queries {
       mine: search(query: $mine, type: ISSUE, first: \(AppConfig.Search.pageSize)) { nodes { ...pr } }
       review: search(query: $review, type: ISSUE, first: \(AppConfig.Search.pageSize)) { nodes { ...pr } }
       closed: search(query: $closed, type: ISSUE, first: \(AppConfig.Search.pageSize)) {
-        nodes { ... on PullRequest { headRefName repository { name owner { login } } } }
+        nodes { ... on PullRequest { headRefName isCrossRepository headRepository { name owner { login } } repository { name owner { login } } } }
       }
     }
     fragment pr on PullRequest {
       id number title url isDraft updatedAt headRefName additions deletions
+      isCrossRepository headRepository { name owner { login } }
       author { login }
       repository { name owner { login } }
       reviewDecision
@@ -107,7 +108,7 @@ struct BoardData: Decodable {
             viewer: viewer.login,
             mine: mine.items.map(\.pullRequest),
             reviews: review.items.map(\.pullRequest),
-            closedHeads: Set(closed.items.map(\.key))
+            closedHeads: Set(closed.items.flatMap(\.keys))
         )
     }
 }
@@ -115,8 +116,14 @@ struct BoardData: Decodable {
 struct HeadNode: Decodable {
     let headRefName: String
     let repository: PRNode.Repository
+    let isCrossRepository: Bool?
+    let headRepository: PRNode.Repository?
 
-    var key: String { Branch.key(owner: repository.owner.login, repo: repository.name, name: headRefName) }
+    /// Yours, so the branch may be in a clone of either repo.
+    var keys: [String] {
+        [repository, isCrossRepository == true ? headRepository : nil].compactMap { $0 }
+            .map { Branch.key(owner: $0.owner.login, repo: $0.name, name: headRefName) }
+    }
 }
 
 struct PRNode: Decodable {
@@ -160,6 +167,8 @@ struct PRNode: Decodable {
     let deletions: Int
     let author: Login?
     let repository: Repository
+    let isCrossRepository: Bool?
+    let headRepository: Repository?
     let reviewDecision: String?
     let reviewRequests: Count
     let latestOpinionatedReviews: Nodes<Review>
@@ -185,7 +194,9 @@ struct PRNode: Decodable {
             unresolvedThreads: reviewThreads.items.filter { !$0.isResolved }.count,
             checks: CheckState(rollup: commits.items.last?.commit.statusCheckRollup?.state),
             additions: additions,
-            deletions: deletions
+            deletions: deletions,
+            // A deleted fork has no name, but still isn't this repo.
+            fork: isCrossRepository == true ? headRepository.map { "\($0.owner.login)/\($0.name)" } ?? "ghost/\(repository.name)" : nil
         )
     }
 }

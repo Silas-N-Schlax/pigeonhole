@@ -106,6 +106,7 @@ public final class AppState {
     private var ticker: Task<Void, Never>?
     private var cursor: BoardCursor?
     private var noticeTask: Task<Void, Never>?
+    private let drafts = DraftStore()
     private var checkoutTask: Task<Void, Never>?
 
     public convenience init() {
@@ -314,8 +315,10 @@ public final class AppState {
     /// Waits for the board, since until then every branch looks PR-less.
     private var branchesWithoutPRs: [Branch] {
         guard let heads = board?.heads else { return [] }
+        let open = Set(mine.map(\.head))
         return (branches + editedDefaultBranches).filter {
-            !heads.contains($0.id) && activityWindow.includes($0.updatedAt, now: now) && !isHidden($0.id)
+            // An old PR from main says nothing about what's on it now.
+            !($0.isDefault ? open : heads).contains($0.key) && activityWindow.includes($0.updatedAt, now: now) && !isHidden($0.id)
                 && !BranchExclusions.matches($0.name, patterns: excludedBranchPatterns)
         }
     }
@@ -568,13 +571,17 @@ public final class AppState {
     // MARK: - Diff windows
 
     public func checkout(for item: BoardItem) -> Checkout? {
-        let head = item.head
-        let matches = checkouts.filter { Branch.key(owner: $0.owner, repo: $0.repo, name: $0.branch) == head }
-        // Someone's fork can have a PR from its own main. Yours isn't that.
-        if case .pullRequest(let pr) = item {
-            return matches.first { !$0.isDefaultBranch || pr.author.caseInsensitiveCompare(viewer) == .orderedSame }
+        switch item {
+        case .pullRequest(let pr):
+            return checkouts.first { pr.isFrom(Self.key($0), isDefault: $0.isDefaultBranch, viewer: viewer) }
+        case .branch(let branch):
+            let matches = checkouts.filter { Self.key($0) == branch.key }
+            return matches.first { $0.directory == branch.directory } ?? matches.first
         }
-        return matches.first
+    }
+
+    private static func key(_ checkout: Checkout) -> String {
+        Branch.key(owner: checkout.owner, repo: checkout.repo, name: checkout.branch)
     }
 
     public func target(for item: BoardItem) -> DiffTarget {
@@ -588,8 +595,8 @@ public final class AppState {
         }
     }
 
-    private func pullRequest(head: String) -> PullRequest? {
-        ((board?.mine ?? []) + (board?.reviews ?? [])).first { $0.head == head }
+    private func pullRequest(from key: String, isDefault: Bool) -> PullRequest? {
+        ((board?.mine ?? []) + (board?.reviews ?? [])).first { $0.isFrom(key, isDefault: isDefault, viewer: viewer) }
     }
 
     /// Everywhere ⌘K can go: your PRs, then branches, then the other folders
@@ -613,13 +620,13 @@ public final class AppState {
     public func diffSession(for target: DiffTarget) -> DiffSession {
         DiffSession(target: target, settings: diffs, services: DiffServices(
             client: { [unowned self] in try await currentClient() },
-            pullRequest: { [unowned self] in pullRequest(head: $0) },
+            pullRequest: { [unowned self] in pullRequest(from: $0, isDefault: $1) },
             places: { [unowned self] in places },
             viewer: { [unowned self] in Person(login: viewer, avatar: viewer.isEmpty ? nil : URL(string: "https://github.com/\(viewer).png?size=80")) },
             didChange: { [weak self] in self?.rescanCheckouts() },
             openWindow: { [weak self] in self?.onOpenDiff?($0) },
             openSettings: { [weak self] in self?.onOpenSettings?() },
-            isDark: { [unowned self] in theme.isDark }
+            isDark: { [unowned self] in theme.isDark }, drafts: drafts
         ))
     }
 

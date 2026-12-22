@@ -161,12 +161,16 @@ final class CodeCanvas: NSView {
         var columns = 0
         for unit in cell.line.text.utf16.prefix(AppConfig.Diff.longestLine) { columns += unit == 9 ? 4 : unit > 0x1FFF ? 2 : 1 }
         let width = CGFloat(columns) * style.columnWidth
+        // Emoji and the like can be wider than any guess, so near the limit
+        // those lines get measured.
+        let isPlain = cell.line.text.utf8.count == cell.line.text.utf16.count
+        let most = isPlain ? width : width * 2
         if content.wraps {
-            // Emoji can be wider than any guess.
-            guard width > columnRoom - Self.trailing || cell.line.text.utf16.contains(where: { $0 > 0x7F }) else { return }
+            guard most > columnRoom - Self.trailing else { return }
             height = max(height, CGFloat(line(for: cell, row: row, isOld: isOld ?? cell.isOld).rows.count) * style.lineHeight)
         } else {
-            widest = max(widest, width)
+            guard most > columnRoom, most > widest, most != width else { return widest = max(widest, width) }
+            widest = max(widest, self.line(for: cell, row: row, isOld: isOld ?? cell.isOld).width)
         }
     }
 
@@ -416,7 +420,7 @@ final class CodeCanvas: NSView {
 
     private func pins(_ row: DiffRow, path: String, y: CGFloat) -> [(CommentPin, CGRect)] {
         guard !content.pins.isEmpty else { return [] }
-        var right = bounds.width - 24
+        var (right, middle) = (bounds.width - 24, bounds.width / 2 - 12)
         return content.pins.filter { pin in
             pin.path == path && cells(row).contains { entry in
                 guard let cell = entry.cell else { return false }
@@ -424,8 +428,10 @@ final class CodeCanvas: NSView {
             }
         }.map { pin in
             let width: CGFloat = pin.count > 1 ? 42 : 24
-            defer { right -= width + 4 }
-            return (pin, CGRect(x: right - width, y: y + (style.lineHeight - 20) / 2, width: width, height: 20))
+            // Side by side, a removed line is in the left half.
+            let isLeft = hasSplit && pin.isOnOldSide
+            defer { if isLeft { middle -= width + 4 } else { right -= width + 4 } }
+            return (pin, CGRect(x: (isLeft ? middle : right) - width, y: y + (style.lineHeight - 20) / 2, width: width, height: 20))
         }
     }
 

@@ -75,18 +75,26 @@ enum MarkdownBlock: Equatable {
             if !paragraph.isEmpty { blocks.append(.paragraph(paragraph.joined(separator: "\n"))) }
             paragraph = []
         }
-        // PR templates leave notes to the author that GitHub never shows.
-        let shown = text.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: #"<!--[\s\S]*?-->"#, with: "", options: .regularExpression)
-        for line in shown.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if let lines = code { blocks.append(.code(lines.joined(separator: "\n"))) } else { flush() }
-                code = code == nil ? [] : nil
+        var fence = ""
+        var isNote = false
+        for raw in text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            if code != nil {
+                let end = raw.trimmingCharacters(in: .whitespaces)
+                if end.hasPrefix(fence), end.allSatisfy({ $0 == fence.first }) {
+                    blocks.append(.code(code!.joined(separator: "\n")))
+                    code = nil
+                } else {
+                    code?.append(raw)
+                }
                 continue
             }
-            if code != nil {
-                code?.append(line)
+            // PR templates leave notes to the author that GitHub never shows.
+            let line = withoutNotes(raw, isNote: &isNote)
+            if line.isEmpty, !raw.isEmpty { continue }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let mark = fenceMark(trimmed) {
+                flush()
+                (fence, code) = (mark, [])
                 continue
             }
             if trimmed.isEmpty { flush(); continue }
@@ -110,5 +118,34 @@ enum MarkdownBlock: Equatable {
         if let lines = code { blocks.append(.code(lines.joined(separator: "\n"))) }
         flush()
         return blocks
+    }
+
+    /// Three or more of ` or ~. A line that closes its own backticks is
+    /// inline code instead.
+    private static func fenceMark(_ line: String) -> String? {
+        guard let first = line.first, first == "`" || first == "~" else { return nil }
+        let mark = line.prefix { $0 == first }
+        guard mark.count >= 3, first == "~" || !line.dropFirst(mark.count).contains("`") else { return nil }
+        return String(mark)
+    }
+
+    private static func withoutNotes(_ line: String, isNote: inout Bool) -> String {
+        var (rest, kept) = (Substring(line), "")
+        while true {
+            if isNote {
+                guard let end = rest.range(of: "-->") else { return kept }
+                rest = rest[end.upperBound...]
+                isNote = false
+            }
+            guard let start = rest.range(of: "<!--") else { return kept + rest }
+            kept += rest[..<start.lowerBound]
+            guard kept.filter({ $0 == "`" }).count.isMultiple(of: 2) else {
+                kept += "<!--"
+                rest = rest[start.upperBound...]
+                continue
+            }
+            rest = rest[start.upperBound...]
+            isNote = true
+        }
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import PigeonholeDiff
 
 /// A global shortcut, stored as Carbon key code and modifier bits because
 /// that's what `RegisterEventHotKey` takes. Carbon hot keys need no
@@ -35,6 +36,15 @@ public struct HotKey: Codable, Equatable {
         if modifiers & UInt32(shiftKey) != 0 { text += "⇧" }
         if modifiers & UInt32(cmdKey) != 0 { text += "⌘" }
         return text + key
+    }
+
+    /// The same press as a diff window would name it, to tell a clash.
+    var combo: KeyCombo {
+        let hasShift = Self.keyNames.values.contains(key) || key.first?.isLetter == true
+        return KeyCombo(
+            control: modifiers & UInt32(controlKey) != 0, option: modifiers & UInt32(optionKey) != 0,
+            shift: hasShift && modifiers & UInt32(shiftKey) != 0, command: modifiers & UInt32(cmdKey) != 0, key: key
+        )
     }
 
     /// Nil unless the press holds ⌘, ⌥ or ⌃. A bare letter as a global

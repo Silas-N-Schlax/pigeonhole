@@ -49,7 +49,10 @@ struct MarkdownText: View {
                 styled[run.range].font = type.mono(12)
                 styled[run.range].backgroundColor = theme.seg
             }
-            if run.link != nil { styled[run.range].foregroundColor = theme.accentSoftText }
+            // Anyone can comment, so a link may only go to the web or mail.
+            if let link = run.link, !["http", "https", "mailto"].contains(link.scheme?.lowercased()) {
+                styled[run.range].link = nil
+            } else if run.link != nil { styled[run.range].foregroundColor = theme.accentSoftText }
         }
         return Text(styled)
     }

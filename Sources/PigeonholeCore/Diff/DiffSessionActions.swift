@@ -133,7 +133,8 @@ extension DiffSession {
         guard !isBusy, let repository, target.isEditable, !files.isEmpty else { return }
         enqueue { [weak self] in
             let undo = try await repository.discard(files)
-            let what = files.count == 1 ? files[0].name : plural(files.count, "file")
+            let gone = files.filter { !$0.isSubmodule }
+            let what = gone.count == 1 ? gone[0].name : plural(gone.count, "file")
             self?.show("Discarded \(what)", undo: undo.callAsFunction)
         }
     }
@@ -349,8 +350,23 @@ extension DiffSession {
         _ = await send { try await $0.resolve(thread: thread.id) }
     }
 
+    /// Remembers the commit on screen: a push that lands while you're
+    /// deciding isn't part of what you said yes to.
+    func startMerge() {
+        guard let details, details.readiness.isReady else { return }
+        isMergeMenuOpen = false
+        mergeTitle = "\(details.title) (#\(details.number))"
+        mergeHead = details.headCommit
+        isConfirmingMerge = true
+    }
+
     func merge(title: String) async -> Bool {
         guard let details else { return false }
+        guard details.readiness.isReady, details.headCommit == mergeHead else {
+            isConfirmingMerge = false
+            show(GitFailure("The PR changed while you were deciding. Have another look."))
+            return false
+        }
         let method = mergeMethod
         let heading = method == .rebase || title.trimmingCharacters(in: .whitespaces).isEmpty ? nil : title
         let merged = await send { try await $0.merge(details, method: method, title: heading) }
@@ -373,20 +389,25 @@ extension DiffSession {
         overlay = nil
         tab = .history
         pick = .everything
-        paneTask?.cancel()
-        paneTask = Task { [weak self] in
-            await self?.loadPaneThenShow(path: thread.path)
-        }
+        wantedPath = thread.path
+        showPane()
     }
 
-    private func loadPaneThenShow(path: String?) async {
-        showPane()
-        let loading = paneTask
-        // Colors keep loading after the files are up, so don't wait for them.
-        while pane.key != "history:\(HistoryPick.everything)", loading?.isCancelled == false {
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        if let index = pane.files.firstIndex(where: { $0.path == path }) { jump(toFile: index) }
+    /// The line of the diff a comment is about. GitHub counts lines as of
+    /// its own copy, so with commits you haven't pushed the number can be
+    /// off, and the line's text is what finds it.
+    func line(of thread: CommentThread) -> Int? {
+        guard let path = thread.path, let line = thread.line, let file = pane.files.first(where: { $0.path == path }) else { return nil }
+        guard let snippet = thread.snippet, !snippet.isEmpty else { return details?.headCommit == history.first?.id ? line : nil }
+        let old = thread.isOnOldSide
+        let found = file.segments.flatMap { segment -> [DiffLine] in
+            switch segment {
+            case .context(let lines): lines
+            case .change(let change): old ? change.removed : change.added
+            case .gap: []
+            }
+        }.compactMap { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == snippet ? (old ? $0.old : $0.new) : nil }
+        return found.min { abs($0 - line) < abs($1 - line) }
     }
 
     // MARK: - Elsewhere

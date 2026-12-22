@@ -67,23 +67,35 @@ extension Repository {
         }
         let files = files.filter { !$0.isSubmodule }
         guard !files.isEmpty else { throw GitFailure("That’s a repo of its own, so discard its changes from there.") }
+        if let marked = files.first(where: { !$0.isUntracked && [.added, .renamed].contains($0.status) }) {
+            // From "git add -N". Git holds no contents to put back.
+            throw GitFailure("\(marked.name) is only marked to be added. Stage it first.")
+        }
         let tracked = files.filter { !$0.isUntracked }.map(\.path)
         for path in tracked { try checkRoom(for: path) }
         let paths = files.flatMap { [$0.path, $0.oldPath].compactMap { $0 } }
-        let before = try snapshot(paths)
+        // Any folder still in the way has nothing in it.
+        let before = try snapshot(paths).mapValues { $0 == .folder ? .missing : $0 }
         do {
             if !tracked.isEmpty {
                 try await git.run(["checkout-index", "-f", "-q", "-z", "--stdin"], input: Data(tracked.joined(separator: "\0").utf8))
             }
             for file in files where file.isUntracked {
                 try FileManager.default.removeItem(at: directory.appendingPathComponent(file.path))
+                pruneFolders(above: file.path)
             }
         } catch {
             // Stopping halfway would leave no way back.
             for (path, file) in before { try? file.write(to: directory.appendingPathComponent(path)) }
             throw error
         }
-        return restore(before, unlessChangedFrom: try snapshot(paths))
+        return try restore(before, unlessChangedFrom: try snapshot(paths))
+    }
+
+    /// Git doesn't keep empty folders, so neither does taking a file out.
+    private func pruneFolders(above path: String) {
+        var folder = FilePath.folder(path)
+        while !folder.isEmpty, rmdir(directory.appendingPathComponent(folder).path) == 0 { folder = FilePath.folder(folder) }
     }
 
     /// Git clears whatever is in the way of a file it brings back, which
@@ -93,7 +105,13 @@ extension Repository {
         var isParent = false
         while !parts.isEmpty {
             let place = parts.joined(separator: "/")
-            let now = try FileSnapshot(directory.appendingPathComponent(place))
+            let url = directory.appendingPathComponent(place)
+            let now = try FileSnapshot(url)
+            if now == .folder, !isParent, try FileManager.default.contentsOfDirectory(atPath: url.path).isEmpty {
+                parts.removeLast()
+                isParent = true
+                continue
+            }
             if isParent ? now != .missing && now != .folder : now == .folder {
                 throw GitFailure("“\(place)” is now a \(isParent ? "file" : "folder"). Move it out of the way first.")
             }
@@ -105,15 +123,17 @@ extension Repository {
     public func discard(_ change: Change, of file: FileDiff) async throws -> Undo {
         let before = try snapshot([file.path])
         try await apply(change, of: file, reversed: true, flags: [])
-        return restore(before, unlessChangedFrom: try snapshot([file.path]))
+        return try restore(before, unlessChangedFrom: try snapshot([file.path]))
     }
 
     private func snapshot(_ paths: [String]) throws -> [String: FileSnapshot] {
         try Dictionary(paths.map { ($0, try FileSnapshot(directory.appendingPathComponent($0))) }, uniquingKeysWith: { $1 })
     }
 
-    private func restore(_ before: [String: FileSnapshot], unlessChangedFrom after: [String: FileSnapshot]) -> Undo {
-        Undo {
+    private func restore(_ before: [String: FileSnapshot], unlessChangedFrom after: [String: FileSnapshot]) throws -> Undo {
+        // An undo that does nothing would push out the one that matters.
+        guard before != after else { throw GitFailure("There was nothing left to discard") }
+        return Undo {
             guard try snapshot(Array(after.keys)) == after else {
                 throw GitFailure("Those files changed since, so undoing would lose newer work.")
             }

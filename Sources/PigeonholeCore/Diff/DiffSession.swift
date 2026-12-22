@@ -2,12 +2,20 @@ import AppKit
 import Observation
 import PigeonholeDiff
 
+/// What you've written and not sent yet. Outlives the window it was
+/// written in, so closing one, or a send that fails after, loses nothing.
+@MainActor
+@Observable
+final class DraftStore {
+    var texts: [String: String] = [:]
+}
+
 /// What a diff window needs from the rest of the app.
 @MainActor
 struct DiffServices {
     var client: () async throws -> GitHubClient
     /// The PR for a branch, once the board knows of one.
-    var pullRequest: (String) -> PullRequest?
+    var pullRequest: (_ key: String, _ isDefault: Bool) -> PullRequest?
     var places: () -> [Place]
     var viewer: () -> Person
     /// Something here changed what the board shows.
@@ -17,6 +25,7 @@ struct DiffServices {
     var isDark: () -> Bool
     var highlighter: SyntaxHighlighter = .shared
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var drafts = DraftStore()
 }
 
 public enum DiffTab: Sendable { case changes, history }
@@ -53,6 +62,11 @@ public final class DiffSession: Identifiable {
     var sync = SyncState()
     var history: [Commit] = []
     var details: PullRequestDetails?
+    /// The branch `details` is about, since a terminal can switch it.
+    @ObservationIgnored private var detailsBranch = ""
+    /// Why GitHub's side isn't here, when it isn't.
+    var detailsError: String?
+    @ObservationIgnored private var mergeCheck: Task<Void, Never>?
     var baseRef: String?
     var mergeBase: String?
     /// Nil until the first look at the repo is done.
@@ -78,12 +92,17 @@ public final class DiffSession: Identifiable {
 
     // MARK: The comments window
 
-    /// Half-written replies by thread, so closing the window loses none.
-    var drafts: [String: String] = [:]
+    /// Half-written replies, by the thread or PR they answer.
+    var drafts: [String: String] {
+        get { services.drafts.texts }
+        set { services.drafts.texts = newValue }
+    }
     var replyingTo: String?
     var isMergeMenuOpen = false
     var isConfirmingMerge = false
     var mergeTitle = ""
+    /// The commit you were looking at when you said to merge.
+    @ObservationIgnored var mergeHead = ""
     /// A thread to scroll to when the comments open.
     var focusedThread: String?
 
@@ -104,12 +123,15 @@ public final class DiffSession: Identifiable {
 
     @ObservationIgnored var lastUndo: (() async throws -> Void)?
     @ObservationIgnored private var queue: Task<Void, Never>?
-    @ObservationIgnored private var isReloading = false
+    @ObservationIgnored private var reloading: Task<Void, Never>?
     @ObservationIgnored private var needsReload = false
     @ObservationIgnored private var watcher: RepositoryWatcher?
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
     @ObservationIgnored var paneTask: Task<Void, Never>?
+    @ObservationIgnored var colorTask: Task<Void, Never>?
+    /// A file to jump to once the pane has it.
+    @ObservationIgnored var wantedPath: String?
     @ObservationIgnored var cachedDiffs: [String: [FileDiff]] = [:]
     @ObservationIgnored public var onToggleFullScreen: (() -> Void)?
 
@@ -121,6 +143,7 @@ public final class DiffSession: Identifiable {
         self.services = services
         repository = target.folder.map(Repository.init(directory:))
         tab = target.isEditable ? .changes : .history
+        message = services.drafts.texts["commit " + target.id] ?? ""
     }
 
     /// The branch that's out right now, which a terminal may have switched.
@@ -131,7 +154,7 @@ public final class DiffSession: Identifiable {
 
     var pullRequest: PullRequest? {
         if branch == target.branch, let known = target.pullRequest { return known }
-        return services.pullRequest(Branch.key(owner: target.owner, repo: target.repo, name: branch))
+        return services.pullRequest(Branch.key(owner: target.owner, repo: target.repo, name: branch), isOnDefaultBranch)
     }
 
     var viewer: Person { services.viewer() }
@@ -155,6 +178,9 @@ public final class DiffSession: Identifiable {
     public func stop() {
         ticker?.cancel()
         paneTask?.cancel()
+        colorTask?.cancel()
+        mergeCheck?.cancel()
+        services.drafts.texts["commit " + target.id] = message.isEmpty ? nil : message
         toastTimer?.cancel()
         watcher?.stop()
         (ticker, watcher) = (nil, nil)
@@ -170,16 +196,28 @@ public final class DiffSession: Identifiable {
     // MARK: - Reading
 
     /// Reads everything again. Asked for while one is running, it runs once
-    /// more after, so the last thing shown is never stale.
+    /// more after, so the last thing shown is never stale. Either way this
+    /// returns once what's shown is up to date.
     func reload() async {
         needsReload = true
-        guard !isReloading else { return }
-        isReloading = true
-        while needsReload {
-            needsReload = false
-            await read()
+        if let reloading { return await reloading.value }
+        let task = Task {
+            while needsReload {
+                needsReload = false
+                await read()
+            }
+            reloading = nil
         }
-        isReloading = false
+        reloading = task
+        await task.value
+    }
+
+    /// Waits for the files on screen, though not for their colors.
+    private func paneToLoad() async {
+        while let task = paneTask {
+            await task.value
+            if task == paneTask { return }
+        }
     }
 
     private func read() async {
@@ -191,6 +229,7 @@ public final class DiffSession: Identifiable {
         }
         do {
             let fresh = target.isEditable ? try await repository.status() : nil
+            if let fresh, details != nil, fresh.branch != detailsBranch { forgetDetails() }
             let ref = target.isEditable ? "HEAD" : await repository.reference(for: target.branch)
             let base = await repository.baseRef(named: details?.base)
             let fork = base == nil ? nil : await repository.mergeBase(base!, ref)
@@ -212,6 +251,7 @@ public final class DiffSession: Identifiable {
                 status = fresh
                 keepSelection(from: old)
                 if old != nil, old?.fileCount != fresh?.fileCount || old?.branch != fresh?.branch { services.didChange() }
+                if old != nil, old?.branch != fresh?.branch { Task { await loadDetails() } }
             }
             keepPick()
             hasLoaded = true
@@ -239,11 +279,46 @@ public final class DiffSession: Identifiable {
         if !quietly, toast?.isError != true { show("Up to date with GitHub") }
     }
 
-    func loadDetails() async {
+    private func forgetDetails() {
+        details = nil
+        mergeCheck?.cancel()
+        if overlay == .pullRequest { overlay = nil }
+        (isConfirmingMerge, isMergeMenuOpen) = (false, false)
+    }
+
+    /// GitHub works out whether a PR can merge only once someone asks, and
+    /// has the answer moments later.
+    private func askAgainIfUnsure(_ tries: Int) {
+        mergeCheck?.cancel()
+        guard tries > 0, let details, details.state == .open, details.mergeable == .unknown || details.mergeState == "UNKNOWN" else { return }
+        mergeCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(AppConfig.Diff.mergeCheckDelay))
+            guard !Task.isCancelled else { return }
+            await self?.loadDetails(tries: tries - 1)
+        }
+    }
+
+    func retry() {
+        Task {
+            await loadDetails()
+            showPane()
+        }
+    }
+
+    func loadDetails(tries: Int = AppConfig.Diff.mergeCheckTries) async {
         guard let pr = pullRequest else { return }
+        let asked = branch
         do {
             let fresh = try await services.client().fetchDetails(owner: pr.owner, repo: pr.repo, number: pr.number)
-            guard fresh != details else { return }
+            // The window may be on another branch by the time this lands.
+            guard asked == branch, pullRequest.map({ $0.number == pr.number }) ?? true else { return }
+            detailsError = nil
+            defer { askAgainIfUnsure(tries) }
+            guard fresh != details else {
+                if pane.failure != nil { showPane() }
+                return
+            }
+            detailsBranch = asked
             details = fresh
             if case .gitHub = target.source {
                 history = fresh.commits
@@ -252,7 +327,9 @@ public final class DiffSession: Identifiable {
             }
             showPane()
         } catch {
-            if !hasLoaded || overlay == .pullRequest || target.source == .gitHub { show(error) }
+            guard asked == branch, !(error is CancellationError) else { return }
+            detailsError = AppState.describe(error)
+            if details != nil, overlay == .pullRequest || target.source == .gitHub { show(error) }
         }
     }
 
@@ -324,6 +401,9 @@ public final class DiffSession: Identifiable {
             guard let self else { return }
             do { try await work() } catch { self.show(error) }
             await self.reload()
+            // Until then the lines on screen are the old ones, and pressing
+            // Undo again would act on those.
+            await self.paneToLoad()
             self.pending -= 1
         }
     }
@@ -332,7 +412,8 @@ public final class DiffSession: Identifiable {
     func settle() async {
         await queue?.value
         await reload()
-        await paneTask?.value
+        await paneToLoad()
+        await colorTask?.value
     }
 
     func show(_ text: String, undo: (() async throws -> Void)? = nil) {

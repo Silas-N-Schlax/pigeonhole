@@ -73,6 +73,9 @@ public enum AppConfig {
         public static let windowSize = CGSize(width: 1440, height: 900)
         public static let windowMinimum = CGSize(width: 860, height: 520)
         public static let headerHeight: CGFloat = 46
+        /// Seconds between asking whether a PR can merge, and how often.
+        public static let mergeCheckDelay: Double = 3
+        public static let mergeCheckTries = 5
         /// Clears the window's own close, minimise and zoom buttons.
         public static let trafficLights: CGFloat = 80
         public static let sideWidth: CGFloat = 268
@@ -113,6 +116,8 @@ public enum AppConfig {
         /// Pages of 100 per repo list in the tag picker, so a huge org can't
         /// stall Settings.
         public static let maxRepoPages = 10
+        /// Pages of 100 conversations on one PR.
+        public static let maxThreadPages = 10
     }
 
     public enum Branches {

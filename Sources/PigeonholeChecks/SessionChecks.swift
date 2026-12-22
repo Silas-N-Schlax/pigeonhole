@@ -6,15 +6,19 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     var details: PullRequestDetails?
     var sent: [String] = []
     var refuses = false
+    var answer: ((Int) async throws -> PullRequestDetails)?
+    var diffFails = false
 
     func fetchBoard() async throws -> Board { Board(viewer: "sam", mine: [], reviews: []) }
     func fetchRepos() async throws -> RepoCatalog { .empty }
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails {
+        if let answer { return try await answer(number) }
         guard let details else { throw GitHubError.http(404) }
         return details
     }
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] {
-        DiffParser.parse(Data("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n".utf8))
+        if diffFails { throw GitHubError.http(406) }
+        return DiffParser.parse(Data("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n".utf8))
     }
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff] {
         try await fetchDiff(owner: owner, repo: repo, number: 0)
@@ -31,23 +35,25 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     }
 }
 
-private func pullRequest(author: String = "sam", branch: String = "menus") -> PullRequest {
+private func pullRequest(author: String = "sam", branch: String = "menus", fork: String? = nil, number: Int = 7) -> PullRequest {
     PullRequest(
-        id: "PR1", number: 7, title: "Event menus", url: URL(string: "https://github.com/acme/web/pull/7")!,
+        id: "PR\(number)", number: number, title: "Event menus", url: URL(string: "https://github.com/acme/web/pull/7")!,
         owner: "acme", repo: "web", branch: branch, author: author, isDraft: false, updatedAt: base,
-        reviewDecision: nil, pendingReviewers: 0, approvals: 0, unresolvedThreads: 0, checks: .passing, additions: 1, deletions: 1
+        reviewDecision: nil, pendingReviewers: 0, approvals: 0, unresolvedThreads: 0, checks: .passing, additions: 1, deletions: 1,
+        fork: fork
     )
 }
 
 private func details(
     state: PullRequestDetails.State = .open, draft: Bool = false, mergeable: PullRequestDetails.Mergeable = .yes,
     mergeState: String = "CLEAN", decision: ReviewDecision? = nil, checks: CheckState = .passing,
-    reviewers: [Reviewer] = [], methods: [MergeMethod] = MergeMethod.allCases, canMerge: Bool = true
+    reviewers: [Reviewer] = [], methods: [MergeMethod] = MergeMethod.allCases, canMerge: Bool = true,
+    number: Int = 7, headCommit: String = "abc", threads: [CommentThread] = []
 ) -> PullRequestDetails {
     PullRequestDetails(
-        id: "PR1", number: 7, title: "Event menus", body: "", url: URL(string: "https://github.com/acme/web/pull/7")!,
-        state: state, isDraft: draft, createdAt: base, author: Person(login: "sam"), base: "main", head: "menus", headCommit: "abc",
-        mergeable: mergeable, mergeState: mergeState, reviewDecision: decision, checks: checks, reviewers: reviewers,
+        id: "PR\(number)", number: number, title: "Event menus", body: "", url: URL(string: "https://github.com/acme/web/pull/7")!,
+        state: state, isDraft: draft, createdAt: base, author: Person(login: "sam"), base: "main", head: "menus", headCommit: headCommit,
+        mergeable: mergeable, mergeState: mergeState, reviewDecision: decision, checks: checks, reviewers: reviewers, threads: threads,
         commits: [Commit(id: "abc", shortID: "abc", subject: "Add menus", author: "sam", email: "", date: base, isPushed: true, isOwn: true)],
         methods: methods, canMerge: canMerge
     )
@@ -57,7 +63,7 @@ private func details(
 private func session(_ target: DiffTarget, github: DiffGitHub = DiffGitHub(), pr: PullRequest? = nil) -> DiffSession {
     let defaults = UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!
     return DiffSession(target: target, settings: DiffSettings(defaults), services: DiffServices(
-        client: { github }, pullRequest: { _ in pr }, places: { [] }, viewer: { Person(login: "sam") }, didChange: {}, openWindow: { _ in }, openSettings: {},
+        client: { github }, pullRequest: { _, _ in pr }, places: { [] }, viewer: { Person(login: "sam") }, didChange: {}, openWindow: { _ in }, openSettings: {},
         isDark: { true }, highlighter: SyntaxHighlighter(nil), openURL: { _ in }
     ))
 }
@@ -216,6 +222,7 @@ func sessionChecks() async {
         let replied = await window.send { try await $0.reply(to: "T1", body: "Done") }
         expect(replied && github.sent == ["reply T1 Done"], "\(github.sent)")
         github.refuses = true
+        window.startMerge()
         let refused = await window.merge(title: "Event menus (#7)")
         expect(!refused && window.details?.state == .open && window.toast?.text == "No thanks", "a refusal says why")
         github.refuses = false
@@ -280,7 +287,7 @@ func sessionChecks() async {
         expect(state.target(for: .pullRequest(pullRequest(branch: "other"))).source == .gitHub, "no folder, so GitHub")
         let fork = PullRequest(
             id: "F", number: 9, title: "F", url: mine.url, owner: "acme", repo: "site", branch: "main", author: "stranger", isDraft: false,
-            updatedAt: base, reviewDecision: nil, pendingReviewers: 0, approvals: 0, unresolvedThreads: 0, checks: .none, additions: 0, deletions: 0
+            updatedAt: base, reviewDecision: nil, pendingReviewers: 0, approvals: 0, unresolvedThreads: 0, checks: .none, additions: 0, deletions: 0, fork: "stranger/site"
         )
         expect(state.target(for: .pullRequest(fork)).source == .gitHub, "a fork's main isn't your main")
         expect(state.visible(in: .inProgress).map(\.title) == ["main"], "edited main gets a card")
@@ -538,6 +545,172 @@ func sessionChecks() async {
         await window.settle()
         expect(window.staged.map(\.path) == ["b.txt"] && window.work.first?.status == .deleted, "and back")
         window.stop()
+    }
+
+    await check("a second press between the first landing and the screen catching up") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", lines(1...4) + lines(1...4))
+        try scratch.commit("Start")
+        let edited = lines(1...4, changing: [2: "x"]) + lines(1...4, changing: [2: "x"])
+        for command in [DiffCommand.undoChange, .discardFile] {
+            try scratch.write("a.txt", edited)
+            let window = session(in: scratch)
+            await window.settle()
+            window.perform(command)
+            let other = Task { await window.reload() }
+            while window.isBusy { await Task.yield() }
+            let left = try await scratch.repo.status().work.count
+            expect(window.work.count == left && window.pane.changes.count == left, "\(command): what's shown is what's there")
+            await other.value
+            window.perform(.undoLast)
+            await window.settle()
+            expect(scratch.read("a.txt") == edited, "\(command): undo has it all")
+            window.stop()
+        }
+        try scratch.sh("checkout-index", "-f", "a.txt")
+        let gone = ChangedFile(path: "a.txt", status: .modified, side: .work)
+        expect(await failure { _ = try await scratch.repo.discard([gone]) } != nil, "discarding nothing gives no undo")
+        try FileManager.default.removeItem(at: scratch.url.appendingPathComponent("a.txt"))
+        try scratch.write("a.txt/new", "n\n")
+        _ = try await scratch.repo.discard([ChangedFile(path: "a.txt/new", status: .added, side: .work, isUntracked: true)])
+        _ = try await scratch.repo.discard([ChangedFile(path: "a.txt", status: .deleted, side: .work)])
+        expect(scratch.read("a.txt") != nil, "no empty folder left in the way")
+    }
+
+    await check("merging only takes what you saw, on the branch you're on") {
+        let github = DiffGitHub()
+        github.details = details()
+        let pr = pullRequest()
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub, pullRequest: pr), github: github)
+        await window.settle()
+        window.startMerge()
+        github.details = details(headCommit: "unseen")
+        await window.loadDetails()
+        expect(await !window.merge(title: "T") && github.sent.isEmpty, "a new commit stops it")
+        window.startMerge()
+        github.details = details(decision: .changesRequested, headCommit: "unseen")
+        await window.loadDetails()
+        expect(await !window.merge(title: "T") && github.sent.isEmpty, "so does a review")
+        window.stop()
+
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.sh("branch", "other")
+        let services = DiffServices(
+            client: { github },
+            pullRequest: { key, _ in key.hasSuffix(":main") ? pullRequest(branch: "main", number: 1) : key.hasSuffix(":second") ? pullRequest(branch: "second", number: 2) : nil },
+            places: { [] }, viewer: { Person(login: "sam") }, didChange: {}, openWindow: { _ in }, openSettings: {}, isDark: { true },
+            highlighter: SyntaxHighlighter(nil), openURL: { _ in }
+        )
+        @MainActor func open() -> DiffSession {
+            DiffSession(target: DiffTarget(owner: "acme", repo: "web", branch: "main", source: .checkout(scratch.url)),
+                        settings: DiffSettings(UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!), services: services)
+        }
+        github.answer = { number in details(number: number) }
+        let folder = open()
+        await folder.settle()
+        await folder.loadDetails()
+        expect(folder.details?.number == 1, "main's PR")
+        try scratch.sh("switch", "-q", "other")
+        await folder.settle()
+        expect(folder.details == nil, "gone once another branch is out")
+        try scratch.sh("switch", "-q", "main")
+        await folder.settle()
+        github.answer = { number in
+            if number == 1 { try await Task.sleep(for: .milliseconds(300)) }
+            return details(number: number)
+        }
+        let slow = Task { await folder.loadDetails() }
+        try await Task.sleep(for: .milliseconds(50))
+        try scratch.sh("switch", "-q", "-c", "second")
+        await folder.settle()
+        await slow.value
+        await folder.loadDetails()
+        expect(folder.details?.number == 2, "a late answer about main is dropped")
+        folder.drafts["t"] = "half"
+        folder.message = "wip"
+        folder.stop()
+        let again = open()
+        expect(again.drafts["t"] == "half" && again.message == "wip", "drafts outlive the window")
+    }
+
+    await check("comments: a failed diff says so, and pins follow their line") {
+        let github = DiffGitHub()
+        let note = Comment(id: "c", author: Person(login: "dana"), body: "Hm", date: base)
+        let thread = CommentThread(id: "t", path: "x", line: 40, snippet: "b", comments: [note])
+        github.details = details(threads: [thread])
+        github.diffFails = true
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub, pullRequest: pullRequest()), github: github)
+        await window.settle()
+        window.showInDiff(thread)
+        await window.settle()
+        expect(window.pane.failure != nil && window.pane.files.isEmpty, "says why it's empty")
+        github.diffFails = false
+        window.showInDiff(thread)
+        await window.settle()
+        expect(window.pane.failure == nil && window.pane.reveal?.place == .file(0), "\(String(describing: window.pane.reveal))")
+        expect(window.line(of: thread) == 1, "found by its text")
+        expect(window.line(of: CommentThread(id: "u", path: "x", line: 1, snippet: "gone", comments: [note])) == nil, "no pin on the wrong line")
+        window.stop()
+    }
+
+    await check("forks, two clones on main, and an old PR from main") {
+        let (one, two) = (URL(fileURLWithPath: "/tmp/one"), URL(fileURLWithPath: "/tmp/two"))
+        let mine = pullRequest(fork: "sam/web")
+        let stranger = pullRequest(author: "eve", branch: "patch-1", fork: "eve/web", number: 8)
+        let theirMain = pullRequest(author: "eve", branch: "main", fork: "eve/web", number: 9)
+        final class Fake: GitHubClient, @unchecked Sendable {
+            let board: Board
+            init(_ board: Board) { self.board = board }
+            func fetchBoard() async throws -> Board { board }
+            func fetchRepos() async throws -> RepoCatalog { .empty }
+        }
+        let fake = Fake(Board(viewer: "sam", mine: [mine], reviews: [stranger, theirMain], closedHeads: ["acme/web:main"]))
+        let state = AppState(
+            connect: { fake }, defaults: UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!,
+            tagStore: TagStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            scanCheckouts: { _ in [
+                Checkout(directory: one, owner: "acme", repo: "web", branch: "main", isDefaultBranch: true, changedFiles: 1),
+                Checkout(directory: two, owner: "acme", repo: "web", branch: "main", isDefaultBranch: true, changedFiles: 1),
+                Checkout(directory: URL(fileURLWithPath: "/tmp/p"), owner: "acme", repo: "web", branch: "patch-1"),
+                Checkout(directory: URL(fileURLWithPath: "/tmp/f"), owner: "sam", repo: "web", branch: "menus"),
+            ] }
+        )
+        state.activityWindow = .all
+        await state.refresh()
+        expect(state.target(for: .pullRequest(stranger)).source == .gitHub, "their patch-1 isn't yours")
+        expect(state.target(for: .pullRequest(mine)).folder?.path == "/tmp/f", "your fork's clone has your PR")
+        let mains = state.visible(in: .inProgress).filter { $0.title == "main" }
+        expect(Set(mains.map(\.id)).count == 2, "each edited main has a card: \(mains.map(\.id))")
+        expect(Set(mains.compactMap { state.target(for: $0).folder?.path }) == ["/tmp/one", "/tmp/two"], "each opens its own")
+        let folder = state.diffSession(for: DiffTarget(owner: "acme", repo: "web", branch: "main", source: .checkout(one), isDefaultBranch: true))
+        expect(folder.pullRequest == nil, "their main's PR isn't about yours")
+    }
+
+    check("what GitHub sends: bots, unsent reviews, and Markdown's odd corners") {
+        let json = #"""
+        {"repository":{"squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":true,"viewerPermission":"WRITE","pullRequest":{
+        "id":"P","number":1,"title":"T","body":"","url":"https://github.com/a/b/pull/1","state":"OPEN","isDraft":false,"createdAt":"2026-12-01T00:00:00Z",
+        "headRefOid":"h","baseRefName":"main","headRefName":"x","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":null,"author":null,
+        "reviewRequests":{"nodes":[{"requestedReviewer":{"login":"copilot","avatarUrl":"https://x.y/a"}},{"requestedReviewer":{}},{"requestedReviewer":{"login":"Team","teamAvatar":"https://x.y/t"}}]},
+        "latestOpinionatedReviews":{"nodes":[]},"comments":{"nodes":[]},
+        "reviews":{"nodes":[{"id":"r1","body":"mine, unsent","state":"PENDING","createdAt":"2026-12-01T00:00:00Z","author":null},
+                            {"id":"r2","body":"sent","state":"COMMENTED","createdAt":"2026-12-01T00:00:00Z","author":null}]},
+        "reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[]},"commits":{"totalCount":0,"nodes":[]}}}}
+        """#
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let data = try decoder.decode(DetailsData.self, from: Data(json.utf8))
+        expect(data.details?.reviewers.map(\.person.login) == ["copilot", "Team"], "no ghosts: \(data.details?.reviewers ?? [])")
+        expect(data.details?.threads.map(\.id) == ["r2"] && data.nextThreads == "next", "unsent stays private, and there's more to fetch")
+        func blocks(_ text: String) -> [MarkdownBlock] { MarkdownBlock.parse(text) }
+        expect(blocks("```make test``` fails") == [.paragraph("```make test``` fails")], "inline, not a block")
+        expect(blocks("````\n```\nx\n```\n````") == [.code("```\nx\n```")], "a longer fence")
+        expect(blocks("~~~\n# x <!-- y -->\n~~~") == [.code("# x <!-- y -->")], "squiggles, and notes inside code")
+        expect(blocks("a <!-- b\nc --> d `<!-- e -->`") == [.paragraph("a \nd `<!-- e -->`")] || blocks("a <!-- b\nc --> d `<!-- e -->`") == [.paragraph("a\nd `<!-- e -->`")], "\(blocks("a <!-- b\nc --> d `<!-- e -->`"))")
     }
 }
 

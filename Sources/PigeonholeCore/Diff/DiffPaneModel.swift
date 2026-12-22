@@ -18,6 +18,8 @@ struct DiffPaneModel {
     /// Tells the code view the files or their colors changed.
     var version = 0
     var isLoading = false
+    /// Why there's nothing to show, when that's down to an error.
+    var failure: String?
 
     struct Reveal: Equatable {
         enum Place: Equatable { case top, change(ChangeRef), file(Int) }
@@ -66,8 +68,9 @@ extension DiffSession {
             let files = tab == .changes ? try await changedFile() : try await pickedFiles()
             guard !Task.isCancelled else { return }
             pane.isLoading = false
+            pane.failure = nil
             let isNew = pane.key != key
-            guard isNew || files != pane.files || pane.layout.showsHeaders != showsHeaders else { return }
+            guard isNew || files != pane.files || pane.layout.showsHeaders != showsHeaders else { return jumpToWanted() }
             if isNew {
                 pane.layout.opened = []
                 pane.fresh = [:]
@@ -91,15 +94,25 @@ extension DiffSession {
                 // Something asked for in the last file mustn't move this one.
                 if tab == .changes, let current = pane.current { pane.show(.change(current)) } else { pane.show(.top) }
             }
-            await color(files)
+            jumpToWanted()
+            recolor()
         } catch {
             guard !Task.isCancelled else { return }
             pane.isLoading = false
+            wantedPath = nil
             // The file went away between listing it and reading it. The
             // reload already on its way will pick another.
             if tab == .changes, let file, !FileManager.default.fileExists(atPath: path(of: file)?.path ?? "") { return }
-            show(error)
+            // What was here before belongs to something else.
+            if pane.key != key { (pane.key, pane.files, pane.rows, pane.current) = (key, [], [], nil) }
+            if pane.files.isEmpty { pane.failure = AppState.describe(error) } else { show(error) }
         }
+    }
+
+    private func jumpToWanted() {
+        guard let path = wantedPath else { return }
+        wantedPath = nil
+        if let index = pane.files.firstIndex(where: { $0.path == path }) { jump(toFile: index) }
     }
 
     private func color(_ files: [FileDiff]) async {
@@ -114,8 +127,8 @@ extension DiffSession {
 
     func recolor() {
         let files = pane.files
-        paneTask?.cancel()
-        paneTask = Task { [weak self] in await self?.color(files) }
+        colorTask?.cancel()
+        colorTask = Task { [weak self] in await self?.color(files) }
     }
 
     private func markFresh(_ files: [FileDiff]) {

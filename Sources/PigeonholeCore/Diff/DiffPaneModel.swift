@@ -62,10 +62,10 @@ extension DiffSession {
     }
 
     private func loadPane() async {
-        let (key, showsHeaders) = tab == .changes ? ("file:" + (selectedFile ?? ""), false) : ("history:\(pick)", true)
+        let (key, showsHeaders) = isUncommitted ? ("file:" + (selectedFile ?? ""), false) : ("scope:\(scope)", true)
         do {
             pane.isLoading = pane.key != key
-            let files = tab == .changes ? try await changedFile() : try await pickedFiles()
+            let files = isUncommitted ? try await changedFile() : try await pickedFiles()
             guard !Task.isCancelled else { return }
             pane.isLoading = false
             pane.failure = nil
@@ -75,7 +75,7 @@ extension DiffSession {
                 pane.layout.opened = []
                 pane.fresh = [:]
                 pane.styles = [:]
-            } else if tab == .changes {
+            } else if isUncommitted {
                 markFresh(files)
             }
             pane.key = key
@@ -92,7 +92,7 @@ extension DiffSession {
             if pane.current == nil { pane.current = changes.first }
             if isNew {
                 // Something asked for in the last file mustn't move this one.
-                if tab == .changes, let current = pane.current { pane.show(.change(current)) } else { pane.show(.top) }
+                if isUncommitted, let current = pane.current { pane.show(.change(current)) } else { pane.show(.top) }
             }
             jumpToWanted()
             recolor()
@@ -102,7 +102,7 @@ extension DiffSession {
             wantedPath = nil
             // The file went away between listing it and reading it. The
             // reload already on its way will pick another.
-            if tab == .changes, let file, !FileManager.default.fileExists(atPath: path(of: file)?.path ?? "") { return }
+            if isUncommitted, let file, !FileManager.default.fileExists(atPath: path(of: file)?.path ?? "") { return }
             // What was here before belongs to something else.
             if pane.key != key { (pane.key, pane.files, pane.rows, pane.current) = (key, [], [], nil) }
             if pane.files.isEmpty { pane.failure = AppState.describe(error) } else { show(error) }
@@ -147,7 +147,8 @@ extension DiffSession {
     }
 
     private func pickedFiles() async throws -> [FileDiff] {
-        switch pick {
+        switch scope {
+        case .uncommitted: return []
         case .everything:
             guard let repository else { return try await remember("pr") { try await self.fetchPullRequestDiff() } }
             guard let mergeBase, let tip = history.first?.id else { return [] }

@@ -80,7 +80,8 @@ public enum AppConfig {
         public static let trafficLights: CGFloat = 80
         public static let sideWidth: CGFloat = 268
         public static let fileRowHeight: CGFloat = 30
-        public static let commitRowHeight: CGFloat = 46
+        public static let scopeMenuWidth: CGFloat = 400
+        public static let scopeTitleWidth: CGFloat = 220
         public static let codeSize: CGFloat = 13.5
         public static let codeLineHeight: CGFloat = 22
         public static let gutterWidth: CGFloat = 72

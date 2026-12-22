@@ -15,11 +15,14 @@ public struct DiffWindowView: View {
             theme.line.frame(height: 1)
             HStack(spacing: 0) {
                 Group {
-                    if session.tab == .changes { ChangesPanel(session: session) } else { HistoryPanel(session: session) }
+                    if session.isUncommitted { ChangesPanel(session: session) } else { FilesPanel(session: session) }
                 }
                 .frame(width: AppConfig.Diff.sideWidth)
                 theme.line.frame(width: 1)
                 DiffPane(session: session)
+            }
+            .overlay(alignment: .top) {
+                if session.overlay == .scope { ScopeMenu(session: session) }
             }
             .overlay(alignment: .topTrailing) {
                 if session.isSyncOpen { SyncMenu(session: session) }
@@ -45,7 +48,7 @@ public struct DiffWindowView: View {
         case .goTo, .shortcuts: GoToView(session: session)
         case .stashes: StashSheet(session: session)
         case .pullRequest: PullRequestSheet(session: session)
-        case nil: EmptyView()
+        case .scope, nil: EmptyView()
         }
     }
 }
@@ -97,12 +100,7 @@ struct DiffHeader: View {
             }
             .padding(.leading, AppConfig.Diff.trafficLights - 14)
             .frame(maxWidth: .infinity)
-            HStack(spacing: 2) {
-                tab("Changes", .changes, count: session.status?.fileCount ?? 0)
-                    .disabled(!session.target.isEditable)
-                    .help(session.target.isEditable ? "What isn’t committed (\(session.settings.key(for: .changes)))" : "This branch isn’t checked out on this Mac, so it’s read only")
-                tab("History", .history, count: 0).help("Every commit (\(session.settings.key(for: .history)))")
-            }
+            ScopeButton(session: session)
             HStack(spacing: 4) {
                 Spacer(minLength: 0)
                 if session.isBusy { ProgressView().controlSize(.small).padding(.trailing, 6) }
@@ -138,23 +136,6 @@ struct DiffHeader: View {
             Text("\(value)").monospacedDigit()
         }
     }
-
-    private func tab(_ title: String, _ tab: DiffTab, count: Int) -> some View {
-        let on = session.tab == tab
-        return Button { session.show(tab) } label: {
-            HStack(spacing: 5) {
-                Text(title).foregroundStyle(on ? theme.text : theme.faint)
-                if count > 0 { Text("\(count)").monospacedDigit().foregroundStyle(theme.faint) }
-            }
-            .font(type.ui(13, .medium))
-            .padding(.horizontal, 11)
-            .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: AppConfig.Radius.row, style: .continuous).fill(on ? theme.seg : .clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.pressable)
-        .accessibilityAddTraits(on ? .isSelected : [])
-    }
 }
 
 /// Pull and push, each listing exactly what would move.
@@ -165,7 +146,7 @@ private struct SyncMenu: View {
     var body: some View {
         let (incoming, outgoing) = (session.sync.incoming, session.sync.outgoing)
         ZStack(alignment: .topTrailing) {
-            Color.clear.contentShape(Rectangle()).onTapGesture { session.isSyncOpen = false }
+            ClickAway { session.isSyncOpen = false }
             DropPanel(width: 290) {
                 DropRow(symbol: "arrow.down", title: incoming.isEmpty ? "Nothing to pull" : "Pull \(plural(incoming.count, "commit"))",
                         lines: list(incoming), hint: session.settings.key(for: .pull)) { session.pull() }

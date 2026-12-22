@@ -28,12 +28,12 @@ struct DiffServices {
     var drafts = DraftStore()
 }
 
-public enum DiffTab: Sendable { case changes, history }
+public enum DiffOverlay: Equatable { case scope, goTo, stashes, pullRequest, shortcuts }
 
-public enum DiffOverlay: Equatable { case goTo, stashes, pullRequest, shortcuts }
-
-/// The line history shows: the branch as a whole, or one commit.
-public enum HistoryPick: Hashable, Sendable {
+/// What a window is looking at. The page is the same for all of them.
+public enum DiffScope: Hashable, Sendable {
+    case uncommitted
+    /// The branch or PR as a whole.
     case everything
     case commit(String)
 }
@@ -74,9 +74,8 @@ public final class DiffSession: Identifiable {
 
     // MARK: What you're looking at
 
-    public internal(set) var tab: DiffTab
+    public internal(set) var scope: DiffScope
     var selectedFile: ChangedFile.ID?
-    var pick: HistoryPick = .everything
     var pane = DiffPaneModel()
     var overlay: DiffOverlay? {
         didSet {
@@ -144,7 +143,7 @@ public final class DiffSession: Identifiable {
         self.settings = settings
         self.services = services
         repository = target.folder.map(Repository.init(directory:))
-        tab = target.isEditable ? .changes : .history
+        scope = target.isEditable ? .uncommitted : .everything
         message = services.drafts.texts["commit " + target.id] ?? ""
     }
 
@@ -268,7 +267,9 @@ public final class DiffSession: Identifiable {
                 if old != nil, old?.fileCount != fresh?.fileCount || old?.branch != fresh?.branch { services.didChange() }
                 if old != nil, old?.branch != fresh?.branch { Task { await loadDetails() } }
             }
-            keepPick()
+            // With nothing to commit, the work itself is worth opening on.
+            if !hasLoaded, isUncommitted, status?.isClean == true, !ownCommits.isEmpty { scope = .everything }
+            keepScope()
             hasLoaded = true
             showPane()
         } catch {
@@ -338,7 +339,7 @@ public final class DiffSession: Identifiable {
             if case .gitHub = target.source {
                 history = fresh.commits
                 cachedDiffs["pr"] = nil
-                keepPick()
+                keepScope()
             }
             showPane()
         } catch {
@@ -378,29 +379,67 @@ public final class DiffSession: Identifiable {
         pane.current = nil
     }
 
-    // MARK: - History
+    // MARK: - What you're looking at
+
+    var isUncommitted: Bool { scope == .uncommitted }
 
     var ownCommits: [Commit] { history.filter(\.isOwn) }
 
-    func select(_ pick: HistoryPick) {
-        guard pick != self.pick else { return }
-        self.pick = pick
+    /// The path you're reading, which a switch tries to stay on.
+    private var shownPath: String? {
+        if isUncommitted { return file?.path }
+        return pane.current.flatMap { pane.files.indices.contains($0.file) ? pane.files[$0.file].path : nil }
+    }
+
+    func look(at wanted: DiffScope) {
+        guard wanted != .uncommitted || target.isEditable else { return }
+        let path = shownPath
+        let old = scope
+        scope = wanted
+        if hasLoaded { keepScope() }
+        guard scope != old else { return }
         pane.current = nil
+        if isUncommitted {
+            if let same = (work + staged).first(where: { $0.path == path }), file?.path != path { selectedFile = same.id }
+        } else {
+            wantedPath = path
+        }
         showPane()
     }
 
+    /// Reading order: the whole thing, its commits oldest first, then what
+    /// isn't committed. Going back carries on into the base branch.
+    func step(newer: Bool) {
+        switch scope {
+        case .uncommitted: if !newer, let last = history.first { look(at: .commit(last.id)) }
+        case .everything: if let commit = newer ? ownCommits.last : ownCommits.first { look(at: .commit(commit.id)) }
+        case .commit(let id):
+            guard let index = history.firstIndex(where: { $0.id == id }) else { return }
+            let next = index + (newer ? -1 : 1)
+            if next < 0 { look(at: .uncommitted) } else if next < history.count { look(at: .commit(history[next].id)) }
+        }
+    }
+
+    var everythingTitle: String { pullRequest == nil ? "Entire branch" : "Entire PR" }
+
+    /// Where a commit comes in the branch, counting from the first.
+    func position(of commit: Commit) -> (index: Int, count: Int)? {
+        let own = ownCommits
+        return own.firstIndex { $0.id == commit.id }.map { (own.count - $0, own.count) }
+    }
+
     var pickedCommit: Commit? {
-        guard case .commit(let id) = pick else { return nil }
+        guard case .commit(let id) = scope else { return nil }
         return history.first { $0.id == id }
     }
 
     /// The branch as a whole only means something once it has commits.
-    private func keepPick() {
-        if case .commit = pick, pickedCommit != nil { return }
+    private func keepScope() {
+        guard !isUncommitted, pickedCommit == nil else { return }
         if ownCommits.isEmpty, let first = history.first {
-            pick = .commit(first.id)
+            scope = .commit(first.id)
         } else {
-            pick = .everything
+            scope = .everything
         }
     }
 

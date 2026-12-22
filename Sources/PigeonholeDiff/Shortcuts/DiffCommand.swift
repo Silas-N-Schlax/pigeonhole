@@ -10,7 +10,7 @@ public enum DiffCommand: String, CaseIterable, Sendable {
     case nextFile, previousFile, nextChange, previousChange
     case stageFile, stageChange, stageAll, discardFile, undoChange, openInEditor, undoLast
     case message, commit, amend, reset, sync, push, pull, stashes, pullRequest
-    case goTo, changes, history, wholeFile, sideBySide, wrap, fullScreen, settings, shortcuts
+    case goTo, scopes, changes, history, olderCommit, newerCommit, wholeFile, sideBySide, wrap, fullScreen, settings, shortcuts
 
     public var title: String { details.title }
     public var group: DiffCommandGroup { details.group }
@@ -39,8 +39,11 @@ public enum DiffCommand: String, CaseIterable, Sendable {
         case .stashes: ("Stashes", "⌥⌘S", .git)
         case .pullRequest: ("Comments and merge", "⌘I", .git)
         case .goTo: ("Go to…", "⌘K", .view)
-        case .changes: ("Changes", "1", .view)
-        case .history: ("History", "2", .view)
+        case .scopes: ("Choose what to look at", "3", .view)
+        case .changes: ("Uncommitted changes", "1", .view)
+        case .history: ("Entire PR or branch", "2", .view)
+        case .olderCommit: ("Older commit", "[", .view)
+        case .newerCommit: ("Newer commit", "]", .view)
         case .wholeFile: ("Whole file or only changes", "E", .view)
         case .sideBySide: ("Side by side", "V", .view)
         case .wrap: ("Wrap long lines", "W", .view)

@@ -73,8 +73,6 @@ extension FileStatus {
 }
 
 struct FileRow: View {
-    @Environment(\.theme) private var theme
-    @Environment(\.typography) private var type
     @State private var hovering = false
     let session: DiffSession
     let file: ChangedFile
@@ -83,18 +81,7 @@ struct FileRow: View {
         let on = file.id == session.selectedFile
         HStack(spacing: 2) {
             Button { session.select(file) } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(file.name)
-                        .font(type.ui(13))
-                        .foregroundStyle(on ? theme.accentSoftText : theme.text)
-                        .strikethrough(file.status == .deleted)
-                        .layoutPriority(1)
-                    Text(file.folder).font(type.ui(11)).foregroundStyle(theme.faint)
-                    Spacer(minLength: 0)
-                }
-                .lineLimit(1)
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
+                FileLabel(path: file.path, status: file.status, isOn: on)
             }
             .buttonStyle(.plain)
             if hovering || on {
@@ -106,19 +93,9 @@ struct FileRow: View {
                     SmallButton(symbol: "minus", help: "Unstage") { session.toggle(file) }
                 }
             }
-            Text(file.status.rawValue)
-                .font(type.ui(11, .semibold))
-                .foregroundStyle(file.status.color(theme))
-                .frame(width: 20)
-                .accessibilityLabel(file.status.label)
+            StatusLetter(status: file.status)
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 5)
-        .frame(height: AppConfig.Diff.fileRowHeight)
-        .background(
-            RoundedRectangle(cornerRadius: AppConfig.Radius.row, style: .continuous)
-                .fill(on ? theme.accentSoft : hovering ? theme.slot : .clear)
-        )
+        .modifier(FileRowFrame(isOn: on, isHovering: hovering))
         .onHover { hovering = $0 }
         .help(file.oldPath.map { "\($0) → \(file.path)" } ?? file.path)
         .contextMenu {
@@ -134,6 +111,119 @@ struct FileRow: View {
                 Button("Discard changes") { session.discard([file]) }
             }
         }
+    }
+}
+
+/// Every file in the PR or commit you're looking at. They're all on the
+/// page, so picking one goes to it.
+struct FilesPanel: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.typography) private var type
+    let session: DiffSession
+
+    var body: some View {
+        let pane = session.pane
+        let files = pane.key == "scope:\(session.scope)" ? pane.files : []
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if !files.isEmpty {
+                        HStack {
+                            (Text("Files").fontWeight(.semibold) + Text("  \(files.count)").foregroundColor(theme.faint))
+                                .font(type.ui(12))
+                                .monospacedDigit()
+                                .foregroundStyle(theme.dim)
+                            Spacer(minLength: 0)
+                            LineCounts(additions: pane.additions, deletions: pane.deletions)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: AppConfig.Diff.fileRowHeight)
+                    }
+                    ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
+                        ReadOnlyFileRow(session: session, file: file, index: index).id(index)
+                    }
+                }
+                .padding(8)
+            }
+            .scrollIndicators(.never)
+            .onChange(of: pane.current?.file) { _, index in if let index { proxy.scrollTo(index) } }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+private struct ReadOnlyFileRow: View {
+    @State private var hovering = false
+    let session: DiffSession
+    let file: FileDiff
+    let index: Int
+
+    var body: some View {
+        let on = session.pane.current?.file == index
+        Button { session.jump(toFile: index) } label: {
+            HStack(spacing: 2) {
+                FileLabel(path: file.path, status: file.status, isOn: on)
+                StatusLetter(status: file.status)
+            }
+            .modifier(FileRowFrame(isOn: on, isHovering: hovering))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(file.path)
+    }
+}
+
+private struct FileLabel: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.typography) private var type
+    let path: String
+    let status: FileStatus
+    let isOn: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(FilePath.name(path))
+                .font(type.ui(13))
+                .foregroundStyle(isOn ? theme.accentSoftText : theme.text)
+                .strikethrough(status == .deleted)
+                .layoutPriority(1)
+            Text(FilePath.folder(path)).font(type.ui(11)).foregroundStyle(theme.faint)
+            Spacer(minLength: 0)
+        }
+        .lineLimit(1)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct StatusLetter: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.typography) private var type
+    let status: FileStatus
+
+    var body: some View {
+        Text(status.rawValue)
+            .font(type.ui(11, .semibold))
+            .foregroundStyle(status.color(theme))
+            .frame(width: 20)
+            .accessibilityLabel(status.label)
+    }
+}
+
+private struct FileRowFrame: ViewModifier {
+    @Environment(\.theme) private var theme
+    let isOn: Bool
+    let isHovering: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, 8)
+            .padding(.trailing, 5)
+            .frame(height: AppConfig.Diff.fileRowHeight)
+            .background(
+                RoundedRectangle(cornerRadius: AppConfig.Radius.row, style: .continuous)
+                    .fill(isOn ? theme.accentSoft : isHovering ? theme.slot : .clear)
+            )
     }
 }
 

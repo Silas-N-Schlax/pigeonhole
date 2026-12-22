@@ -194,21 +194,21 @@ func sessionChecks() async {
         await window.settle()
         window.perform(.history)
         await window.settle()
-        expect(window.pick == .everything && window.pane.files.map(\.path) == ["a.txt", "b.txt"], "\(window.pane.files.map(\.path))")
-        window.select(.commit(window.ownCommits[1].id))
+        expect(window.scope == .everything && window.pane.files.map(\.path) == ["a.txt", "b.txt"], "\(window.pane.files.map(\.path))")
+        window.look(at: .commit(window.ownCommits[1].id))
         await window.settle()
         expect(window.pane.files.map(\.path) == ["a.txt"], "one commit's files")
         expect(!window.isOnDefaultBranch, "a branch isn't main")
         window.stop()
         let reader = session(DiffTarget(owner: "acme", repo: "web", branch: "main", source: .branch(in: scratch.url)))
         await reader.settle()
-        expect(reader.tab == .history && reader.history.count == 1, "another branch reads without checking it out")
+        expect(!reader.isUncommitted && reader.history.count == 1, "another branch reads without checking it out")
         reader.perform(.commit)
         reader.perform(.stageAll)
         reader.perform(.changes)
         await reader.settle()
         let current = try scratch.sh("branch", "--show-current")
-        expect(reader.tab == .history && current == "menus\n", "and can't be changed")
+        expect(!reader.isUncommitted && current == "menus\n", "and can't be changed")
     }
 
     await check("a PR that isn't on this Mac reads from GitHub, replies, resolves and merges") {
@@ -342,7 +342,7 @@ func sessionChecks() async {
         window.overlay = nil
         await window.settle()
         window.perform(.history)
-        expect(press("⌘L") && window.tab == .changes && window.awaitsMessage, "the box takes the cursor once it's back")
+        expect(press("⌘L") && window.isUncommitted && window.awaitsMessage, "the box takes the cursor once it's back")
         window.isWritingMessage = true
         expect(!window.awaitsMessage, "once")
         window.isWritingMessage = false
@@ -669,6 +669,79 @@ func sessionChecks() async {
         expect(try await scratch.repo.status().fileCount == 0 && services.drafts.texts.values.isEmpty, "the commit still landed, with no draft left")
         window.enqueue { throw GitFailure("Nope") }
         expect(await window.leave() == "main: Nope", "a failure is passed on")
+    }
+
+    await check("one page for uncommitted work, the whole branch and each commit") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.sh("switch", "-q", "-c", "menus")
+        try scratch.write("a.txt", "2\n")
+        try scratch.write("b.txt", "b\n")
+        try scratch.commit("Two\n\nWhy it's two.\nAnd more.")
+        try scratch.write("b.txt", "bb\n")
+        try scratch.write("c.txt", "c\n")
+        try scratch.commit("Three")
+        let target = DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .checkout(scratch.url))
+        let clean = session(target)
+        await clean.settle()
+        expect(clean.scope == .everything, "with nothing to commit it opens on the branch")
+        clean.stop()
+        try scratch.write("b.txt", "bbb\n")
+        try scratch.write("a.txt", "3\n")
+        let window = session(target)
+        await window.settle()
+        expect(window.isUncommitted, "with work it opens on that")
+        @MainActor func paths() -> [String] { window.pane.files.map(\.path) }
+        @MainActor func reading() -> String? { window.pane.current.map { window.pane.files[$0.file].path } }
+        window.select(window.work.first { $0.path == "b.txt" }!)
+        window.perform(.history)
+        await window.settle()
+        expect(paths() == ["a.txt", "b.txt", "c.txt"] && reading() == "b.txt", "stays on the file: \(reading() ?? "-")")
+        expect(window.everythingTitle == "Entire branch", "no PR")
+        window.reached(file: 2)
+        expect(reading() == "c.txt", "scrolling moves the list along")
+        window.perform(.newerCommit)
+        await window.settle()
+        expect(window.pickedCommit?.subject == "Two" && window.pickedCommit?.body == "Why it's two.\nAnd more.", "starts with the first commit: \(window.pickedCommit?.body ?? "-")")
+        expect(window.position(of: window.pickedCommit!)! == (1, 2) && paths() == ["a.txt", "b.txt"], "1 of 2")
+        window.perform(.newerCommit)
+        await window.settle()
+        expect(window.pickedCommit?.subject == "Three" && paths() == ["b.txt", "c.txt"], "then the next")
+        window.reached(file: 0)
+        window.perform(.newerCommit)
+        await window.settle()
+        expect(window.isUncommitted && window.file?.path == "b.txt", "then what isn't committed, on the same file")
+        window.perform(.newerCommit)
+        expect(window.isUncommitted, "and no further")
+        for subject in ["Three", "Two", "Start", "Start"] {
+            window.perform(.olderCommit)
+            await window.settle()
+            expect(window.pickedCommit?.subject == subject, "back to \(subject)")
+        }
+
+        _ = window.handle(KeyCombo("3"))
+        expect(window.menuRows.map(\.title) == ["Uncommitted", "Entire branch", "Three", "Two", "Start"], "\(window.menuRows.map(\.title))")
+        expect(window.menu.index == 4, "opens on what's showing")
+        expect(window.handle(KeyCombo("3"), isTyping: true) && window.overlay == nil, "the same key closes it")
+        window.perform(.scopes)
+        window.menu.query = "tw"
+        expect(!window.handle(KeyCombo("2"), isTyping: true), "typing a number searches")
+        window.menu.index = 0
+        expect(window.handle(KeyCombo("↩"), isTyping: true) && window.pickedCommit?.subject == "Two", "finds a commit")
+        window.perform(.scopes)
+        expect(window.handle(KeyCombo("1"), isTyping: true) && window.isUncommitted && window.overlay == nil, "1 picks from inside it")
+        window.perform(.goTo)
+        window.menu.query = "three"
+        expect(window.menuRows.map(\.title) == ["Three"], "⌘K finds commits too")
+        window.overlay = nil
+        window.look(at: .commit(window.ownCommits[0].id))
+        await window.settle()
+        window.perform(.reset)
+        await window.settle()
+        expect(window.scope == .everything, "a commit that's gone falls back to the branch")
+        window.stop()
     }
 
     await check("comments: a failed diff says so, and pins follow their line") {

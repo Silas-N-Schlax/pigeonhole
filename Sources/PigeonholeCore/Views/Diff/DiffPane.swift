@@ -9,7 +9,7 @@ struct DiffPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if session.tab == .changes { fileTitle } else { historyTitle }
+            if session.isUncommitted { fileTitle } else { scopeTitle }
             if session.pane.rows.isEmpty { empty } else {
                 CodeView(content: content, reveal: session.pane.reveal, actions: actions)
             }
@@ -33,9 +33,9 @@ struct DiffPane: View {
         content.fresh = pane.fresh
         content.freshAt = pane.freshAt
         content.wraps = session.settings.wraps
-        if session.tab == .changes {
+        if session.isUncommitted {
             content.side = session.file?.side
-        } else if session.pick == .everything {
+        } else {
             content.pins = (session.details?.openThreads ?? []).compactMap { thread in
                 guard let path = thread.path, let line = session.line(of: thread), let first = thread.comments.first else { return nil }
                 return CommentPin(id: thread.id, path: path, line: line, isOnOldSide: thread.isOnOldSide, author: first.author, count: thread.comments.count)
@@ -50,12 +50,13 @@ struct DiffPane: View {
             select: { change in
                 let wasFar = session.pane.current?.file != change.file
                 session.pane.current = change
-                if wasFar || session.tab == .changes { session.pane.show(.change(change)) }
+                if wasFar || session.isUncommitted { session.pane.show(.change(change)) }
             },
             toggle: { session.toggle($0) },
             discard: { session.discard($0) },
             openFold: { session.open(fold: $0) },
-            openThread: { session.openThread($0) }
+            openThread: { session.openThread($0) },
+            reached: { session.reached(file: $0) }
         )
     }
 
@@ -77,15 +78,18 @@ struct DiffPane: View {
         }
     }
 
-    @ViewBuilder private var historyTitle: some View {
+    @ViewBuilder private var scopeTitle: some View {
         if !session.history.isEmpty {
-            HStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
                 if let commit = session.pickedCommit {
                     Avatar(person: session.details?.commitAuthors[commit.id] ?? Person(login: commit.author))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(commit.subject).font(type.ui(13.5, .semibold)).foregroundStyle(theme.text)
                         Text("\(commit.author) · \(Age.short(from: commit.date, to: .now)) · ").font(type.ui(13)).foregroundStyle(theme.faint)
                             + Text(commit.shortID).font(type.mono(12)).foregroundStyle(theme.faint)
+                        if !commit.body.isEmpty {
+                            Text(commit.body).font(type.ui(13)).foregroundStyle(theme.dim).lineLimit(5).textSelection(.enabled).help(commit.body).padding(.top, 5)
+                        }
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 1) {
@@ -94,7 +98,10 @@ struct DiffPane: View {
                     }
                 }
                 Spacer(minLength: 12)
-                ViewButtons(session: session)
+                HStack(spacing: 4) {
+                    if let commit = session.pickedCommit { CommitSteps(session: session, commit: commit) }
+                    ViewButtons(session: session)
+                }
             }
             .lineLimit(1)
             .padding(.leading, 20)
@@ -110,10 +117,14 @@ struct DiffPane: View {
                 ProgressView().controlSize(.small)
             } else if let error = session.pane.failure ?? (session.history.isEmpty ? session.detailsError : nil) {
                 LoadFailure(text: error, retry: session.retry)
-            } else if session.tab == .changes, session.status?.isClean == true {
+            } else if session.isUncommitted, session.status?.isClean == true {
                 Text("Nothing to commit").font(type.ui(14, .semibold)).foregroundStyle(theme.text)
                 Text("Edits show up here as you save them")
-            } else if session.tab == .history, session.history.isEmpty {
+                if !session.ownCommits.isEmpty {
+                    FilledButton(title: session.pullRequest == nil ? "See the entire branch" : "See the entire PR") { session.look(at: .everything) }
+                        .padding(.top, 12)
+                }
+            } else if !session.isUncommitted, session.history.isEmpty {
                 Text("No commits yet").font(type.ui(14, .semibold)).foregroundStyle(theme.text)
             } else if !session.pane.key.isEmpty {
                 Text("No files changed").font(type.ui(14, .semibold)).foregroundStyle(theme.text)
@@ -139,6 +150,24 @@ struct LoadFailure: View {
         }
         .frame(maxWidth: 360)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// Reading a PR one commit at a time.
+private struct CommitSteps: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.typography) private var type
+    let session: DiffSession
+    let commit: Commit
+
+    var body: some View {
+        SmallButton(symbol: "chevron.left", help: "Older commit (\(session.settings.key(for: .olderCommit)))") { session.step(newer: false) }
+            .disabled(session.history.last?.id == commit.id)
+        if let (index, count) = session.position(of: commit) {
+            Text("\(index) of \(count)").font(type.ui(12)).monospacedDigit().foregroundStyle(theme.faint)
+        }
+        SmallButton(symbol: "chevron.right", help: "Newer commit (\(session.settings.key(for: .newerCommit)))") { session.step(newer: true) }
+            .disabled(session.history.first?.id == commit.id && !session.target.isEditable)
     }
 }
 

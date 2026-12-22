@@ -19,7 +19,7 @@ extension Queries {
           reviews(last: 100) { nodes { id body state createdAt author { ...who } } }
           reviewThreads(first: 100) { ...threads }
           commits(last: 100) { totalCount nodes { commit {
-            oid abbreviatedOid messageHeadline committedDate
+            oid abbreviatedOid messageHeadline messageBody committedDate
             author { name user { login avatarUrl(size: 80) } }
             statusCheckRollup { state }
           } } }
@@ -199,6 +199,7 @@ struct DetailsData: Decodable {
             let oid: String
             let abbreviatedOid: String
             let messageHeadline: String
+            let messageBody: String?
             let committedDate: Date
             let author: Author?
             let statusCheckRollup: PRNode.CommitNode.Commit.Rollup?
@@ -282,7 +283,8 @@ struct DetailsData: Decodable {
             reviewers: reviewed + asked.map { Reviewer(person: $0, verdict: .waiting) },
             threads: threads,
             commits: commits.reversed().map {
-                Commit(id: $0.oid, shortID: $0.abbreviatedOid, subject: $0.messageHeadline, author: $0.author?.user?.login ?? $0.author?.name ?? "ghost",
+                Commit(id: $0.oid, shortID: $0.abbreviatedOid, subject: $0.messageHeadline, body: $0.messageBody ?? "",
+                       author: $0.author?.user?.login ?? $0.author?.name ?? "ghost",
                        email: "", date: $0.committedDate, isPushed: true, isOwn: true)
             },
             commitCount: node.commits.totalCount,

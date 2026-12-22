@@ -55,7 +55,9 @@ updates as you save.
 - **The whole file**, or only the changes, in one column or side by side,
   colored with your VS Code theme when it's installed.
 - **Sync** pulls and pushes. It never force pushes or switches branches.
-- **History** shows the branch's commits, or everything in the PR at once.
+- **Look at anything** from the menu at the top: what isn't committed, the
+  entire PR or any one commit. 1 and 2 pick the first two, 3 opens the menu,
+  and [ and ] step through the commits. You stay on the file you were reading.
 - **Stashes** open over the window to look through, apply, pop or delete.
 - **The PR's comments** open over it too, to read, reply to and resolve, with
   the merge button underneath.
@@ -69,7 +71,9 @@ A PR with no local copy opens read-only, straight from GitHub.
 
 ![Two versions side by side](docs/screenshots/diff-side-by-side.png)
 
-![Everything in a PR, with its commits](docs/screenshots/diff-history.png)
+![Picking what to look at](docs/screenshots/diff-scope.png)
+
+![One commit from a PR](docs/screenshots/diff-commit.png)
 
 ![Comments on a PR](docs/screenshots/diff-comments.png)
 

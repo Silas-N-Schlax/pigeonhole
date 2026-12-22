@@ -62,6 +62,9 @@ updates as you save.
 - **Stashes** open over the window to look through, apply, pop or delete.
 - **The PR's comments** open over it too, to read, reply to and resolve, with
   the merge button underneath.
+- **Add reviewers** asks people or a whole team to review an open PR. Your
+  picks are kept per repo and start out empty. A draft PR also gets a button
+  that makes it ready for review.
 - **⌘K** goes to another branch or PR, a file or a command. It stays in the
   same window; ⌃-click, or ⌃↩, opens a new one. A card on the board always
   gets its own.
@@ -75,6 +78,8 @@ A PR with no local copy opens read-only, straight from GitHub.
 ![Picking what to look at](docs/screenshots/diff-scope.png)
 
 ![One commit from a PR](docs/screenshots/diff-commit.png)
+
+![Picking reviewers for a draft PR](docs/screenshots/diff-reviewers.png)
 
 ![Comments on a PR](docs/screenshots/diff-comments.png)
 

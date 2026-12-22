@@ -1,7 +1,7 @@
 import Foundation
 import PigeonholeDiff
 
-/// Every call the app makes to GitHub. The board only reads; the four that
+/// Every call the app makes to GitHub. The board only reads; the ones that
 /// write happen when you press their button in a diff window.
 /// `GitHubAPI` talks to api.github.com; the checks use a fake.
 public protocol GitHubClient: Sendable {
@@ -15,6 +15,11 @@ public protocol GitHubClient: Sendable {
     func comment(on pullRequest: String, body: String) async throws
     func resolve(thread: String) async throws
     func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws
+
+    /// Everyone who could review in this repo, teams first.
+    func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice]
+    func ask(_ reviewers: [ReviewerChoice], toReview pullRequest: String) async throws
+    func markReady(_ pullRequest: String) async throws
 }
 
 /// So a fake only has to answer what its check asks for.
@@ -26,6 +31,9 @@ public extension GitHubClient {
     func comment(on pullRequest: String, body: String) async throws { throw GitHubError.http(404) }
     func resolve(thread: String) async throws { throw GitHubError.http(404) }
     func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws { throw GitHubError.http(404) }
+    func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice] { throw GitHubError.http(404) }
+    func ask(_ reviewers: [ReviewerChoice], toReview pullRequest: String) async throws { throw GitHubError.http(404) }
+    func markReady(_ pullRequest: String) async throws { throw GitHubError.http(404) }
 }
 
 public enum GitHubError: Error, Equatable {

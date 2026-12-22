@@ -94,6 +94,8 @@ public enum AppConfig {
         public static let errorSeconds = 12.0
         public static let stashSize = CGSize(width: 920, height: 600)
         public static let pullRequestWidth: CGFloat = 660
+        public static let reviewersWidth: CGFloat = 330
+        public static let reviewersListHeight: CGFloat = 320
         public static let menuWidth: CGFloat = 500
         public static let menuListHeight: CGFloat = 424
         public static let avatar: CGFloat = 32
@@ -109,6 +111,8 @@ public enum AppConfig {
 
     public enum Search {
         public static let pageSize = 100
+        /// Pages of 100 people and teams to pick reviewers from.
+        public static let maxReviewerPages = 10
         public static let mine = "is:pr is:open author:@me archived:false sort:updated-desc"
         public static let reviews = "is:pr is:open review-requested:@me archived:false sort:updated-desc"
         /// Closed and merged PRs, so a branch that already had its PR

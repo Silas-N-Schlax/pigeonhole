@@ -28,7 +28,7 @@ struct DiffServices {
     var drafts = DraftStore()
 }
 
-public enum DiffOverlay: Equatable { case scope, goTo, stashes, pullRequest, shortcuts }
+public enum DiffOverlay: Equatable { case scope, goTo, stashes, pullRequest, reviewers, shortcuts }
 
 /// What a window is looking at. The page is the same for all of them.
 public enum DiffScope: Hashable, Sendable {
@@ -104,6 +104,15 @@ public final class DiffSession: Identifiable {
     @ObservationIgnored var mergeHead = ""
     /// A thread to scroll to when the comments open.
     var focusedThread: String?
+
+    // MARK: Reviewers
+
+    /// Nil until GitHub has said who there is.
+    var reviewerChoices: [ReviewerChoice]?
+    var reviewersError: String?
+    /// Who was picked when the menu opened. They lead the list, and it
+    /// holds still while you tick.
+    var leadingReviewers: Set<String> = []
 
     // MARK: What you're writing
 

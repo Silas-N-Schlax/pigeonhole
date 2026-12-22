@@ -299,7 +299,9 @@ private struct MergeFooter: View {
                 Text(ready.reason).font(type.ui(13)).foregroundStyle(theme.faint).lineLimit(2)
             }
             Spacer(minLength: 12)
-            if ready.isReady { mergeButton } else if isMerged { FilledButton(title: "Done", height: 34) { session.overlay = nil } }
+            if ready.isReady { mergeButton } else if isMerged {
+                FilledButton(title: "Done", height: 34) { session.overlay = nil }
+            } else if session.canMarkReady { ReadyButton(session: session, height: 34) }
         }
     }
 

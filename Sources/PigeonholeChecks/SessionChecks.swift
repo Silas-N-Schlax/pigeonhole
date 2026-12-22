@@ -30,6 +30,13 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     func reply(to thread: String, body: String) async throws { try note("reply \(thread) \(body)") }
     func comment(on pullRequest: String, body: String) async throws { try note("comment \(body)") }
     func resolve(thread: String) async throws { try note("resolve \(thread)") }
+    func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice] {
+        [ReviewerChoice(id: "T1", name: "Team", isTeam: true), ReviewerChoice(id: "U1", name: "sam"), ReviewerChoice(id: "U2", name: "luke"), ReviewerChoice(id: "U3", name: "dana")]
+    }
+    func ask(_ reviewers: [ReviewerChoice], toReview pullRequest: String) async throws {
+        try note("ask \(reviewers.map(\.id).joined(separator: ",")) on \(pullRequest)")
+    }
+    func markReady(_ pullRequest: String) async throws { try note("ready \(pullRequest)") }
     func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws {
         try note("merge \(method.rawValue) \(title ?? "-") \(pullRequest.headCommit)")
     }
@@ -751,6 +758,57 @@ func sessionChecks() async {
         await window.settle()
         expect(window.scope == .everything, "a commit that's gone falls back to the branch")
         window.stop()
+    }
+
+    await check("reviewers are kept per repo, and only an open PR shows its buttons") {
+        let github = DiffGitHub()
+        github.details = details(draft: true)
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub), github: github, pr: pullRequest())
+        expect(!window.canAskReviewers && !window.canMarkReady, "nothing before the PR is here")
+        await window.loadDetails()
+        expect(window.canAskReviewers && window.canMarkReady, "a draft shows both")
+        expect(window.pickedReviewers.isEmpty && window.reviewersToAsk.isEmpty, "nobody by default")
+        window.askReviewers()
+        _ = window.handle(KeyCombo("⌘R"))
+        await window.loadReviewers()
+        expect(github.sent.isEmpty && window.overlay == .reviewers, "opening it asks nobody")
+        expect(window.reviewerRows.map(\.name) == ["Team", "luke", "dana"], "teams first, never the author: \(window.reviewerRows.map(\.name))")
+        _ = window.handle(KeyCombo("↩"), isTyping: true)
+        window.menu.query = "LUK"
+        _ = window.handle(KeyCombo("↩"), isTyping: true)
+        window.menu.query = ""
+        expect(window.pickedReviewers.map(\.id) == ["T1", "U2"] && window.reviewerRows.map(\.name) == ["Team", "luke", "dana"], "ticked, and the list holds still")
+        github.details = PullRequestDetails(
+            id: "PR7", number: 7, title: "Event menus", body: "", url: github.details!.url, createdAt: base, author: Person(login: "sam"), base: "main", head: "menus",
+            headCommit: "abc", reviewers: [Reviewer(person: Person(login: "Team"), verdict: .waiting, id: "T1"), Reviewer(person: Person(login: "luke"), verdict: .approved, id: "U2")]
+        )
+        _ = window.handle(KeyCombo("⌘↩"), isTyping: true)
+        _ = window.handle(KeyCombo("⌘↩"), isTyping: true)
+        try await Task.sleep(for: .milliseconds(200))
+        expect(github.sent == ["ask T1,U2 on PR7"] && window.overlay == nil, "\(github.sent)")
+        expect(window.reviewersToAsk.isEmpty && window.canAskReviewers && !window.canMarkReady, "nobody twice, and no draft button once it's ready")
+        window.settings.toggle(ReviewerChoice(id: "U9", name: "luke"), in: "sam/switchboard")
+        expect(window.pickedReviewers.count == 2, "another repo has its own")
+        github.details = details(state: .merged)
+        await window.loadDetails()
+        window.perform(.reviewers)
+        expect(!window.canAskReviewers && window.overlay == nil, "gone once it's merged")
+
+        github.details = details(draft: true)
+        await window.loadDetails()
+        github.refuses = true
+        window.markReady()
+        try await Task.sleep(for: .milliseconds(100))
+        expect(window.canMarkReady && window.toast?.isError == true, "still a draft if GitHub says no")
+        github.refuses = false
+        window.markReady()
+        window.markReady()
+        try await Task.sleep(for: .milliseconds(100))
+        expect(github.sent == ["ask T1,U2 on PR7", "ready PR7"] && !window.canMarkReady, "ready, and a double press sends it once: \(github.sent)")
+
+        let defaults = UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!
+        DiffSettings(defaults).toggle(ReviewerChoice(id: "U2", name: "luke"), in: "sam/switchboard")
+        expect(DiffSettings(defaults).reviewers["sam/switchboard"]?.map(\.name) == ["luke"], "kept between launches")
     }
 
     await check("comments: a failed diff says so, and pins follow their line") {

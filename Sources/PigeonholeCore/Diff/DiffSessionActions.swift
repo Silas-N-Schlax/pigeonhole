@@ -26,6 +26,7 @@ extension DiffSession {
         case .pull: pull()
         case .stashes: if target.isEditable { toggle(.stashes) }
         case .pullRequest: if pullRequest != nil { toggle(.pullRequest) }
+        case .reviewers: if canAskReviewers { toggle(.reviewers) }
         case .goTo: toggle(.goTo)
         case .scopes: toggle(.scope)
         case .changes: look(at: .uncommitted)
@@ -54,6 +55,10 @@ extension DiffSession {
         menu = GoToMenu()
         (isMergeMenuOpen, isConfirmingMerge) = (false, false)
         if self.overlay == .pullRequest { Task { await loadDetails() } }
+        if self.overlay == .reviewers {
+            leadingReviewers = Set(pickedReviewers.map(\.id))
+            Task { await loadReviewers() }
+        }
         if self.overlay == .stashes { select(stashes.first) }
         if self.overlay == .scope { menu.index = menuRows.firstIndex { $0.scope == scope } ?? 0 }
     }

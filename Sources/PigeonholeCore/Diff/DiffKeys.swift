@@ -127,6 +127,18 @@ extension DiffSession {
             }
             return true
         }
+        if overlay == .reviewers {
+            let rows = reviewerRows
+            switch key.text {
+            case "↓", "↑": if !rows.isEmpty { menu.index = (menu.index + (key.text == "↓" ? 1 : -1) + rows.count) % rows.count }
+            case "↩": if rows.indices.contains(menu.index) { toggle(rows[menu.index]) }
+            case "⌘↩": askReviewers()
+            default:
+                guard let command, key.isStrong, command.opensOverlay else { return false }
+                perform(command)
+            }
+            return true
+        }
         // Italic in a reply, and the way out everywhere else.
         if isTyping, overlay == .pullRequest, ["⌘I", "⌘B", "⌘E", "⌘↩"].contains(key.text) { return false }
         if overlay != nil {
@@ -171,5 +183,5 @@ extension DiffSession {
 }
 
 private extension DiffCommand {
-    var opensOverlay: Bool { [.scopes, .goTo, .shortcuts, .stashes, .pullRequest].contains(self) }
+    var opensOverlay: Bool { [.scopes, .goTo, .shortcuts, .stashes, .pullRequest, .reviewers].contains(self) }
 }

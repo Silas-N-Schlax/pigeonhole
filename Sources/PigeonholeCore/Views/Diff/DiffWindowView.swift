@@ -27,6 +27,7 @@ public struct DiffWindowView: View {
             }
             .overlay(alignment: .topTrailing) {
                 if session.isSyncOpen { SyncMenu(session: session) }
+                if session.overlay == .reviewers { ReviewersMenu(session: session) }
             }
         }
         .background(theme.window)
@@ -49,7 +50,7 @@ public struct DiffWindowView: View {
         case .goTo, .shortcuts: GoToView(session: session)
         case .stashes: StashSheet(session: session)
         case .pullRequest: PullRequestSheet(session: session)
-        case .scope, nil: EmptyView()
+        case .scope, .reviewers, nil: EmptyView()
         }
     }
 }
@@ -116,6 +117,12 @@ struct DiffHeader: View {
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(theme.faint)
                     }
                 }
+                if session.canAskReviewers {
+                    QuietButton(help: "Add reviewers (\(session.settings.key(for: .reviewers)))", isOn: session.overlay == .reviewers, action: { session.perform(.reviewers) }) {
+                        Image(systemName: "person.badge.plus").font(.system(size: 12, weight: .medium))
+                        Text("Add reviewers")
+                    }
+                }
                 if session.pullRequest != nil {
                     QuietButton(help: "Comments and merge (\(session.settings.key(for: .pullRequest)))", isOn: session.overlay == .pullRequest, action: { session.perform(.pullRequest) }) {
                         Image(systemName: "bubble.left").font(.system(size: 12, weight: .medium))
@@ -123,6 +130,7 @@ struct DiffHeader: View {
                         Text(open > 0 ? "\(open)" : "PR").monospacedDigit()
                     }
                 }
+                if session.canMarkReady { ReadyButton(session: session, height: 28).padding(.leading, 6) }
             }
             .frame(maxWidth: .infinity)
         }

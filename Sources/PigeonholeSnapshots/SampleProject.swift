@@ -246,6 +246,12 @@ struct SampleProject {
 /// The pull request that goes with it.
 struct SampleReview: GitHubClient {
     var isReady = false
+    var isDraft = false
+
+    func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice] {
+        [ReviewerChoice(id: "web", name: "Web team", detail: "Team", isTeam: true), ReviewerChoice(id: "design", name: "Design", detail: "Team", isTeam: true)]
+            + ["Priya", "Marcus"].map { ReviewerChoice(id: $0, name: $0) }
+    }
 
     func fetchBoard() async throws -> Board { board }
     func fetchRepos() async throws -> RepoCatalog { .empty }
@@ -267,11 +273,11 @@ struct SampleReview: GitHubClient {
         ]
         return PullRequestDetails(
             id: "pr", number: number, title: "Event menus", body: "Lets organizers add a menu to an event and show it on the event page.",
-            url: URL(string: "https://github.com/northwind/web/pull/138")!, createdAt: hours(72), author: you, base: "main", head: "event-menus", headCommit: "a",
+            url: URL(string: "https://github.com/northwind/web/pull/138")!, isDraft: isDraft, createdAt: hours(72), author: you, base: "main", head: "event-menus", headCommit: "a",
             mergeState: isReady ? "CLEAN" : "BLOCKED", reviewDecision: isReady ? .approved : .changesRequested,
-            reviewers: isReady ? [Reviewer(person: priya, verdict: .approved), Reviewer(person: marcus, verdict: .approved)]
+            reviewers: isDraft ? [] : isReady ? [Reviewer(person: priya, verdict: .approved), Reviewer(person: marcus, verdict: .approved)]
                 : [Reviewer(person: priya, verdict: .changesRequested), Reviewer(person: marcus, verdict: .waiting)],
-            threads: isReady ? threads.map { var done = $0; done.isResolved = true; return done } : threads, commitCount: 3
+            threads: isDraft ? [] : isReady ? threads.map { var done = $0; done.isResolved = true; return done } : threads, commitCount: 3
         )
     }
 }

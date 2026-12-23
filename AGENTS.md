@@ -1,9 +1,11 @@
 # Pigeonhole
 
-Menu-bar-only macOS app (SwiftUI + Swift Package Manager, `LSUIElement`, no
-Dock icon) that sorts your open and draft GitHub PRs into three slots (In
+Menu bar macOS app (SwiftUI + Swift Package Manager, `LSUIElement`, in the
+Dock only while a diff window is open) that sorts your open and draft GitHub PRs into three slots (In
 progress, In review, Needs action), plus a Reviews tab for PRs waiting on
-your review. Read-only: it never writes to GitHub. See `znotes/design.md`
+your review. A card opens a diff window: stage, commit, sync, stash, comment
+and merge. The board never writes; a diff window writes only when asked, and
+never force pushes or switches branches. See `znotes/design.md`
 for the design reference and the live mockup link. Pull from it when
 building any feature so the build matches what was designed.
 
@@ -28,8 +30,10 @@ There is no linter.
 
 ## Layout
 
-Four targets in one SwiftPM package (`Package.swift`, Swift 5 language mode):
+Five targets in one SwiftPM package (`Package.swift`, Swift 5 language mode):
 
+- `PigeonholeDiff`: no UI. Runs git, parses diffs, builds patches and colors
+  code from VS Code's own grammars and themes.
 - `PigeonholeCore`: models, GitHub client, storage, themes, and the SwiftUI
   views under `Views/`.
 - `Pigeonhole`: the executable. `AppDelegate.swift` builds the status item,
@@ -44,10 +48,15 @@ Four targets in one SwiftPM package (`Package.swift`, Swift 5 language mode):
 ## Architecture
 
 **`AppState`** (`@MainActor @Observable`) is the single store. Views read it
-from the environment and call its methods; nothing else touches GitHub or
-the disk. The production init borrows `gh auth token`; the internal init
+from the environment and call its methods; nothing else on the board touches
+GitHub or the disk. The production init borrows `gh auth token`; the internal init
 takes a `connect` closure, `UserDefaults` and a `TagStore`, which the checks
 use with a fake client.
+
+**`DiffSession`** is one diff window's store. Every git write goes through its
+queue, one at a time, then reloads. `DiffKeys` turns key presses into
+`DiffCommand`s; the settings and the ⌘K menu read the same list.
+`DiffWindows` in the app target owns the windows.
 
 **`GitHubClient`** is the protocol for every call the app makes. `GitHubAPI`
 sends one GraphQL request per refresh (`Queries.board`) and one for the tag

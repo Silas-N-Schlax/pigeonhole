@@ -1,0 +1,77 @@
+import AppKit
+import Observation
+import PigeonholeDiff
+
+public enum CardClick: String, CaseIterable, Sendable {
+    case diff, gitHub
+}
+
+/// How diff windows look and what their keys do. Shared by every window
+/// and kept between launches.
+@MainActor
+@Observable
+public final class DiffSettings {
+    public var click: CardClick { didSet { defaults.set(click.rawValue, forKey: Keys.click) } }
+    public var mergeMethod: MergeMethod { didSet { defaults.set(mergeMethod.rawValue, forKey: Keys.mergeMethod) } }
+    public var showsWholeFile: Bool { didSet { defaults.set(showsWholeFile, forKey: Keys.showsWholeFile) } }
+    public var isSplit: Bool { didSet { defaults.set(isSplit, forKey: Keys.isSplit) } }
+    public var wraps: Bool { didSet { defaults.set(wraps, forKey: Keys.wraps) } }
+    public private(set) var shortcuts: ShortcutMap { didSet { defaults.set(shortcuts.saved, forKey: Keys.shortcuts) } }
+    /// Shows or hides every diff window, from any app.
+    public var hotKey: HotKey {
+        didSet {
+            defaults.set(try? JSONEncoder().encode(hotKey), forKey: Keys.hotKey)
+            onHotKeyChange?(hotKey)
+        }
+    }
+    @ObservationIgnored public var onHotKeyChange: ((HotKey) -> Void)?
+    private let defaults: UserDefaults
+
+    private enum Keys {
+        static let click = "diffClick", mergeMethod = "diffMergeMethod", showsWholeFile = "diffShowsWholeFile"
+        static let isSplit = "diffIsSplit", wraps = "diffWraps", shortcuts = "diffShortcuts", hotKey = "diffHotKey"
+    }
+
+    init(_ defaults: UserDefaults) {
+        self.defaults = defaults
+        click = defaults.string(forKey: Keys.click).flatMap(CardClick.init(rawValue:)) ?? .diff
+        mergeMethod = defaults.string(forKey: Keys.mergeMethod).flatMap(MergeMethod.init(rawValue:)) ?? .squash
+        showsWholeFile = defaults.object(forKey: Keys.showsWholeFile) as? Bool ?? true
+        isSplit = defaults.bool(forKey: Keys.isSplit)
+        wraps = defaults.bool(forKey: Keys.wraps)
+        shortcuts = ShortcutMap(saved: defaults.dictionary(forKey: Keys.shortcuts) as? [String: String] ?? [:])
+        hotKey = defaults.data(forKey: Keys.hotKey).flatMap { try? JSONDecoder().decode(HotKey.self, from: $0) } ?? .diffWindows
+    }
+
+    public func key(for command: DiffCommand) -> String { shortcuts.key(for: command).text }
+
+    @discardableResult
+    public func setShortcut(_ key: KeyCombo, for command: DiffCommand) -> DiffCommand? { shortcuts.set(key, for: command) }
+
+    public func resetShortcut(_ command: DiffCommand) { shortcuts.reset(command) }
+
+    public func resetAllShortcuts() {
+        shortcuts.resetAll()
+        hotKey = .diffWindows
+    }
+}
+
+extension KeyCombo {
+    /// Letters follow the keyboard layout. Shift is only spelled out where
+    /// it doesn't already change what's typed: "?" needs no ⇧.
+    public init?(event: NSEvent) {
+        self.init(
+            keyCode: Int(event.keyCode), modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers
+        )
+    }
+
+    init?(keyCode: Int, modifiers: NSEvent.ModifierFlags, characters: String?) {
+        let named = HotKey.keyNames[keyCode]
+        guard let key = named ?? characters?.uppercased(), !key.isEmpty, key != "\u{1B}" else { return nil }
+        let isLetter = key.count == 1 && key.first?.isLetter == true
+        self.init(
+            control: modifiers.contains(.control), option: modifiers.contains(.option),
+            shift: modifiers.contains(.shift) && (named != nil || isLetter), command: modifiers.contains(.command), key: key
+        )
+    }
+}

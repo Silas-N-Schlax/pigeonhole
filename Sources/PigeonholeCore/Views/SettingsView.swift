@@ -1,9 +1,8 @@
 import AppKit
-import Carbon.HIToolbox
 import SwiftUI
 
 enum SettingsTab: Hashable {
-    case general, appearance, tags
+    case general, appearance, tags, shortcuts
 }
 
 public struct SettingsView: View {
@@ -25,6 +24,7 @@ public struct SettingsView: View {
                     SegmentItem(id: SettingsTab.general, label: "General"),
                     SegmentItem(id: SettingsTab.appearance, label: "Appearance"),
                     SegmentItem(id: SettingsTab.tags, label: "Tags"),
+                    SegmentItem(id: SettingsTab.shortcuts, label: "Shortcuts"),
                 ],
                 selection: $tab,
                 numberShortcuts: true
@@ -37,6 +37,7 @@ public struct SettingsView: View {
                     case .general: GeneralPane()
                     case .appearance: AppearancePane()
                     case .tags: TagsPane()
+                    case .shortcuts: ShortcutsPane()
                     }
                 }
                 .padding(.horizontal, AppConfig.Radius.settingsPadding)
@@ -69,7 +70,7 @@ private struct GeneralPane: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(state.board == nil ? "Not connected yet" : "Signed in through GitHub CLI as \(state.viewer)")
                             .font(type.ui(13, .semibold))
-                        Text(state.errorMessage ?? "Read-only. Pigeonhole only runs searches.")
+                        Text(state.errorMessage ?? "The board only reads. Diff windows push, comment and merge when you say so.")
                             .font(type.ui(11.5))
                             .foregroundStyle(theme.faint)
                             .fixedSize(horizontal: false, vertical: true)
@@ -80,17 +81,7 @@ private struct GeneralPane: View {
                 .card()
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                SectionLabel("Shortcut")
-                HStack {
-                    Text("Open Pigeonhole").font(type.ui(13))
-                    Spacer()
-                    HotKeyRecorder()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .card()
-            }
+            DiffSettingsSection()
 
             VStack(alignment: .leading, spacing: 8) {
                 SectionLabel("Refresh every")
@@ -345,54 +336,6 @@ private struct HiddenCards: View {
                 .card()
             }
         }
-    }
-}
-
-private struct HotKeyRecorder: View {
-    @Environment(AppState.self) private var state
-    @Environment(\.theme) private var theme
-    @Environment(\.typography) private var type
-    @State private var recording = false
-    @State private var monitor: Any?
-
-    var body: some View {
-        Button {
-            recording ? stop() : start()
-        } label: {
-            Text(recording ? "Type a shortcut…" : state.hotKey.display)
-                .font(type.ui(12.5, .semibold))
-                .foregroundStyle(recording ? theme.accentSoftText : theme.text)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 70, minHeight: 26)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(recording ? theme.accentSoft : theme.control))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(recording ? theme.accent : theme.ringStrong))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Click, then press the keys. Escape cancels.")
-        .onDisappear(perform: stop)
-    }
-
-    private func start() {
-        recording = true
-        HotKeyCenter.shared.suspend()
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == UInt16(kVK_Escape) {
-                stop()
-            } else if let key = HotKey(event: event) {
-                state.hotKey = key
-                stop()
-            }
-            return nil
-        }
-    }
-
-    private func stop() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-        guard recording else { return }
-        recording = false
-        HotKeyCenter.shared.register(state.hotKey)
     }
 }
 

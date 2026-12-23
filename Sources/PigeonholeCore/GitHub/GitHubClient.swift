@@ -1,10 +1,31 @@
 import Foundation
+import PigeonholeDiff
 
-/// Every call the app makes to GitHub. All of them read; nothing writes.
+/// Every call the app makes to GitHub. The board only reads; the four that
+/// write happen when you press their button in a diff window.
 /// `GitHubAPI` talks to api.github.com; the checks use a fake.
 public protocol GitHubClient: Sendable {
     func fetchBoard() async throws -> Board
     func fetchRepos() async throws -> RepoCatalog
+    func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails
+    func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff]
+    func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff]
+
+    func reply(to thread: String, body: String) async throws
+    func comment(on pullRequest: String, body: String) async throws
+    func resolve(thread: String) async throws
+    func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws
+}
+
+/// So a fake only has to answer what its check asks for.
+public extension GitHubClient {
+    func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails { throw GitHubError.http(404) }
+    func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] { throw GitHubError.http(404) }
+    func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff] { throw GitHubError.http(404) }
+    func reply(to thread: String, body: String) async throws { throw GitHubError.http(404) }
+    func comment(on pullRequest: String, body: String) async throws { throw GitHubError.http(404) }
+    func resolve(thread: String) async throws { throw GitHubError.http(404) }
+    func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws { throw GitHubError.http(404) }
 }
 
 public enum GitHubError: Error, Equatable {
@@ -120,20 +141,29 @@ public struct GitHubAPI: GitHubClient {
         return repos
     }
 
-    private func post<T: Decodable>(_ query: String, variables: [String: String]) async throws -> T {
+    func post<T: Decodable>(_ query: String, variables: [String: Any]) async throws -> T {
+        try GraphQL.decode(T.self, from: try await send(query, variables: variables))
+    }
+
+    func send(_ query: String, variables: [String: Any]) async throws -> Data {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
-        request.setValue("bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Pigeonhole", forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "query": query,
             "variables": variables,
-        ])
+        ] as [String: Any])
+        return try await load(request)
+    }
+
+    func load(_ request: URLRequest) async throws -> Data {
+        var request = request
+        request.setValue("bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("Pigeonhole", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 { throw GitHubError.unauthorized }
         guard (200..<300).contains(status) else { throw GitHubError.http(status) }
-        return try GraphQL.decode(T.self, from: data)
+        return data
     }
 }

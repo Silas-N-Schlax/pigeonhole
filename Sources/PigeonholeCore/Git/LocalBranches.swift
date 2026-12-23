@@ -1,4 +1,5 @@
 import Foundation
+import PigeonholeDiff
 
 /// Finds your branches in the clones under the folders you pick. Only reads:
 /// it runs `git config` and `git for-each-ref`, never fetch, so it costs no
@@ -8,6 +9,25 @@ public enum LocalBranches {
         await Task.detached {
             repositories(in: folders).flatMap(branches(in:))
         }.value
+    }
+
+    /// Every branch checked out somewhere, worktrees included. A clone with
+    /// no GitHub remote goes by its folder's name.
+    public static func checkouts(in folders: [URL]) async -> [Checkout] {
+        let clones = await Task.detached { repositories(in: folders) }.value
+        return await withTaskGroup(of: (Int, [Checkout]).self) { group in
+            var found = [[Checkout]](repeating: [], count: clones.count)
+            for (index, clone) in clones.enumerated() {
+                if index >= AppConfig.Branches.parallelScans, let (done, checkouts) = await group.next() { found[done] = checkouts }
+                group.addTask {
+                    let remote = git(["config", "--get", "remote.origin.url"], in: clone)
+                    let origin = remote.flatMap(gitHubRepo(fromRemote:))
+                    return (index, await Checkout.all(of: clone, owner: origin?.owner ?? "", repo: origin?.repo ?? clone.lastPathComponent))
+                }
+            }
+            for await (index, checkouts) in group { found[index] = checkouts }
+            return found.flatMap { $0 }
+        }
     }
 
     /// Stops at the first `.git` folder down each path, so a repo's own

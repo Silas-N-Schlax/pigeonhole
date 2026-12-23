@@ -5,14 +5,22 @@ let package = Package(
     name: "Pigeonhole",
     platforms: [.macOS(.v14)],
     targets: [
+        // Git, diffs, patches and syntax coloring, with no views, so all of
+        // it can be checked against scratch repos.
+        .target(
+            name: "PigeonholeDiff",
+            path: "Sources/PigeonholeDiff",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .target(
             name: "PigeonholeCore",
+            dependencies: ["PigeonholeDiff"],
             path: "Sources/PigeonholeCore",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .executableTarget(
             name: "Pigeonhole",
-            dependencies: ["PigeonholeCore"],
+            dependencies: ["PigeonholeCore", "PigeonholeDiff"],
             path: "Sources/Pigeonhole",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -20,7 +28,7 @@ let package = Package(
         // ship neither XCTest nor swift-testing, and Xcode isn't installed.
         .executableTarget(
             name: "PigeonholeChecks",
-            dependencies: ["PigeonholeCore"],
+            dependencies: ["PigeonholeCore", "PigeonholeDiff"],
             path: "Sources/PigeonholeChecks",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -28,7 +36,7 @@ let package = Package(
         // show anyone's real PRs.
         .executableTarget(
             name: "PigeonholeSnapshots",
-            dependencies: ["PigeonholeCore"],
+            dependencies: ["PigeonholeCore", "PigeonholeDiff"],
             path: "Sources/PigeonholeSnapshots",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

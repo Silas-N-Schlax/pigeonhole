@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PigeonholeDiff
 import ServiceManagement
 
 public enum BoardTab: String {
@@ -14,6 +15,8 @@ public final class AppState {
     public private(set) var board: Board?
     /// Every branch of yours the last scan found, before any filtering.
     public private(set) var branches: [Branch] = []
+    /// Every folder on this Mac with a branch checked out in it.
+    public private(set) var checkouts: [Checkout] = []
     public private(set) var catalog = RepoCatalog.empty
     public private(set) var tags: [Tag]
     public private(set) var lastUpdated: Date?
@@ -71,6 +74,9 @@ public final class AppState {
     public var onHotKeyChange: ((HotKey) -> Void)?
     /// Settings is an AppKit window, so the app delegate opens it.
     public var onOpenSettings: (() -> Void)?
+    /// So are diff windows.
+    public var onOpenDiff: ((DiffTarget) -> Void)?
+    public let diffs: DiffSettings
     /// Where to look for clones whose branches have no PR yet.
     public var branchFolders: [String] {
         didSet {
@@ -93,19 +99,23 @@ public final class AppState {
 
     private let connect: () async throws -> GitHubClient
     private let scanBranches: @Sendable ([URL]) async -> [Branch]
+    private let scanCheckouts: @Sendable ([URL]) async -> [Checkout]
     private var client: GitHubClient?
     private let defaults: UserDefaults
     private let tagStore: TagStore
     private var ticker: Task<Void, Never>?
     private var cursor: BoardCursor?
     private var noticeTask: Task<Void, Never>?
+    private let drafts = DraftStore()
+    private var checkoutTask: Task<Void, Never>?
 
     public convenience init() {
         self.init(
             connect: { GitHubAPI(token: try await GitHubCLI.token()) },
             defaults: .standard,
             tagStore: TagStore(directory: AppConfig.supportDirectory),
-            scanBranches: { await LocalBranches.scan($0) }
+            scanBranches: { await LocalBranches.scan($0) },
+            scanCheckouts: { await LocalBranches.checkouts(in: $0) }
         )
     }
 
@@ -115,10 +125,13 @@ public final class AppState {
         connect: @escaping () async throws -> GitHubClient,
         defaults: UserDefaults,
         tagStore: TagStore,
-        scanBranches: @escaping @Sendable ([URL]) async -> [Branch] = { _ in [] }
+        scanBranches: @escaping @Sendable ([URL]) async -> [Branch] = { _ in [] },
+        scanCheckouts: @escaping @Sendable ([URL]) async -> [Checkout] = { _ in [] }
     ) {
         self.connect = connect
         self.scanBranches = scanBranches
+        self.scanCheckouts = scanCheckouts
+        diffs = DiffSettings(defaults)
         self.defaults = defaults
         self.tagStore = tagStore
         self.tags = tagStore.load()
@@ -201,6 +214,8 @@ public final class AppState {
         isRefreshing = true
         defer { isRefreshing = false }
         async let scanned = scanBranches(folderURLs)
+        async let found = scanCheckouts(folderURLs)
+        checkouts = await found
         do {
             let fetched = try await currentClient().fetchBoard()
             board = fetched
@@ -214,7 +229,20 @@ public final class AppState {
     }
 
     public func rescanBranches() async {
+        async let found = scanCheckouts(folderURLs)
         branches = await scanBranches(folderURLs)
+        checkouts = await found
+    }
+
+    /// Counts uncommitted files again, once a diff window has changed some.
+    /// Waits a moment, since changes come in bursts.
+    public func rescanCheckouts() {
+        checkoutTask?.cancel()
+        checkoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(AppConfig.Branches.rescanDelay))
+            guard let self, !Task.isCancelled else { return }
+            checkouts = await scanCheckouts(folderURLs)
+        }
     }
 
     private var folderURLs: [URL] {
@@ -262,6 +290,8 @@ public final class AppState {
             return "GitHub answered \(code). Trying again on the next refresh."
         case GitHubError.graphQL(let message):
             return message
+        case let failure as GitFailure:
+            return failure.message
         default:
             return error.localizedDescription
         }
@@ -285,9 +315,22 @@ public final class AppState {
     /// Waits for the board, since until then every branch looks PR-less.
     private var branchesWithoutPRs: [Branch] {
         guard let heads = board?.heads else { return [] }
-        return branches.filter {
-            !heads.contains($0.id) && activityWindow.includes($0.updatedAt, now: now) && !isHidden($0.id)
+        let open = Set(mine.map(\.head))
+        return (branches + editedDefaultBranches).filter {
+            // An old PR from main says nothing about what's on it now.
+            !($0.isDefault ? open : heads).contains($0.key) && activityWindow.includes($0.updatedAt, now: now) && !isHidden($0.id)
                 && !BranchExclusions.matches($0.name, patterns: excludedBranchPatterns)
+        }
+    }
+
+    /// Main and the like never need a PR, but do need a card while there's
+    /// something uncommitted on them.
+    private var editedDefaultBranches: [Branch] {
+        checkouts.filter { $0.isDefaultBranch && $0.changedFiles > 0 && !$0.owner.isEmpty }.map {
+            Branch(
+                owner: $0.owner, repo: $0.repo, name: $0.branch, directory: $0.directory,
+                updatedAt: $0.changedAt ?? now, isPushed: true, isDefault: true
+            )
         }
     }
 
@@ -350,6 +393,9 @@ public final class AppState {
         case .open:
             guard let item = selectedItem else { return }
             open(item)
+        case .openOther:
+            guard let item = selectedItem else { return }
+            open(item, other: true)
         case .copy:
             guard let item = selectedItem else { return }
             copy(item)
@@ -513,8 +559,75 @@ public final class AppState {
         copiesTicketKey ? item.ticketKey ?? item.branchName : item.branchName
     }
 
-    public func open(_ item: BoardItem) {
-        item.open(copying: copyText(for: item))
+    /// What a click does is up to you, and holding ⌘ does the other one.
+    public func open(_ item: BoardItem, other: Bool = false) {
+        if (diffs.click == .diff) != other, let onOpenDiff {
+            onOpenDiff(target(for: item))
+        } else {
+            item.open(copying: copyText(for: item))
+        }
+    }
+
+    // MARK: - Diff windows
+
+    public func checkout(for item: BoardItem) -> Checkout? {
+        switch item {
+        case .pullRequest(let pr):
+            return checkouts.first { pr.isFrom(Self.key($0), isDefault: $0.isDefaultBranch, viewer: viewer) }
+        case .branch(let branch):
+            let matches = checkouts.filter { Self.key($0) == branch.key }
+            return matches.first { $0.directory == branch.directory } ?? matches.first
+        }
+    }
+
+    private static func key(_ checkout: Checkout) -> String {
+        Branch.key(owner: checkout.owner, repo: checkout.repo, name: checkout.branch)
+    }
+
+    public func target(for item: BoardItem) -> DiffTarget {
+        let pr: PullRequest? = if case .pullRequest(let pr) = item { pr } else { nil }
+        if let checkout = checkout(for: item) { return DiffTarget(checkout, pullRequest: pr) }
+        switch item {
+        case .pullRequest(let pr):
+            return DiffTarget(owner: pr.owner, repo: pr.repo, branch: pr.branch, source: .gitHub, pullRequest: pr)
+        case .branch(let branch):
+            return DiffTarget(owner: branch.owner, repo: branch.repo, branch: branch.name, source: .branch(in: branch.directory))
+        }
+    }
+
+    private func pullRequest(from key: String, isDefault: Bool) -> PullRequest? {
+        ((board?.mine ?? []) + (board?.reviews ?? [])).first { $0.isFrom(key, isDefault: isDefault, viewer: viewer) }
+    }
+
+    /// Everywhere ⌘K can go: your PRs, then branches, then the other folders
+    /// on this Mac, the ones with work in them first.
+    var places: [Place] {
+        let items = Slot.allCases.reversed().flatMap { slot in mine.filter { Status($0).slot == slot } }.map(BoardItem.pullRequest)
+            + branchesWithoutPRs.map(BoardItem.branch) + reviews.map(BoardItem.pullRequest)
+        let cards = items.map { Place(title: $0.title, target: target(for: $0), changedFiles: checkout(for: $0)?.changedFiles ?? 0) }
+        let folders = checkouts.sorted { ($0.changedFiles > 0 ? 0 : 1, $0.repo, $0.branch) < ($1.changedFiles > 0 ? 0 : 1, $1.repo, $1.branch) }
+            .map { Place(title: $0.branch, target: DiffTarget($0), changedFiles: $0.changedFiles) }
+        var seen = Set<String>()
+        return (cards + folders).filter { seen.insert($0.id).inserted }
+    }
+
+    /// Where the diff shortcut goes when nothing's open: whatever has work
+    /// in it, or else the top of the list.
+    public var firstDiffTarget: DiffTarget? {
+        (places.first { $0.changedFiles > 0 } ?? places.first)?.target
+    }
+
+    public func diffSession(for target: DiffTarget) -> DiffSession {
+        DiffSession(target: target, settings: diffs, services: DiffServices(
+            client: { [unowned self] in try await currentClient() },
+            pullRequest: { [unowned self] in pullRequest(from: $0, isDefault: $1) },
+            places: { [unowned self] in places },
+            viewer: { [unowned self] in Person(login: viewer, avatar: viewer.isEmpty ? nil : URL(string: "https://github.com/\(viewer).png?size=80")) },
+            didChange: { [weak self] in self?.rescanCheckouts() },
+            openWindow: { [weak self] in self?.onOpenDiff?($0) },
+            openSettings: { [weak self] in self?.onOpenSettings?() },
+            isDark: { [unowned self] in theme.isDark }, drafts: drafts
+        ))
     }
 
     public func copy(_ item: BoardItem) {

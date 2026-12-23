@@ -44,10 +44,22 @@ public struct PullRequest: Identifiable, Equatable, Sendable, RepoScoped {
     public let checks: CheckState
     public let additions: Int
     public let deletions: Int
+    /// The fork it comes from, as `owner/name`. Nil when it's no fork.
+    public var fork: String?
 
     public var fullRepo: String { "\(owner)/\(repo)" }
 
-    public var head: String { Branch.key(owner: owner, repo: repo, name: branch) }
+    /// Where the branch really lives: a fork's "main" isn't your "main".
+    public var head: String { (fork ?? fullRepo).lowercased() + ":" + branch }
+
+    /// Whether a branch on this Mac, whose clone has that `Branch.key`, is
+    /// this PR's. Yours may sit in a clone of the original and push to your
+    /// fork, though that's never what its default branch is for.
+    func isFrom(_ key: String, isDefault: Bool, viewer: String) -> Bool {
+        if key == head { return true }
+        guard fork != nil, !isDefault, author.caseInsensitiveCompare(viewer) == .orderedSame else { return false }
+        return key == Branch.key(owner: owner, repo: repo, name: branch)
+    }
 }
 
 /// A branch of yours in a local clone that has no PR yet: still on your
@@ -59,17 +71,25 @@ public struct Branch: Identifiable, Equatable, Sendable, RepoScoped {
     public let directory: URL
     public let updatedAt: Date
     public let isPushed: Bool
+    /// Main, or whatever the repo calls it. Only here with work on it.
+    public let isDefault: Bool
 
-    public init(owner: String, repo: String, name: String, directory: URL, updatedAt: Date, isPushed: Bool) {
+    public init(
+        owner: String, repo: String, name: String, directory: URL,
+        updatedAt: Date, isPushed: Bool, isDefault: Bool = false
+    ) {
         self.owner = owner
         self.repo = repo
         self.name = name
         self.directory = directory
         self.updatedAt = updatedAt
         self.isPushed = isPushed
+        self.isDefault = isDefault
     }
 
-    public var id: String { Branch.key(owner: owner, repo: repo, name: name) }
+    public var key: String { Branch.key(owner: owner, repo: repo, name: name) }
+    /// Two clones can both have edits on main, and each gets a card.
+    public var id: String { isDefault ? "\(key)@\(directory.path)" : key }
     public var fullRepo: String { "\(owner)/\(repo)" }
 
     /// GitHub's compare page, which offers to open the PR. Nil until pushed.
@@ -108,6 +128,13 @@ public enum BoardItem: Identifiable, Equatable, Sendable, RepoScoped {
         switch self {
         case .pullRequest(let pr): pr.branch
         case .branch(let branch): branch.name
+        }
+    }
+
+    var head: String {
+        switch self {
+        case .pullRequest(let pr): pr.head
+        case .branch(let branch): branch.key
         }
     }
 
@@ -158,7 +185,7 @@ public struct Board: Equatable, Sendable {
     }
 
     /// Every branch that has had a PR of yours, open or not.
-    var heads: Set<String> { closedHeads.union(mine.map(\.head)) }
+    var heads: Set<String> { closedHeads.union(mine.flatMap { [$0.head, Branch.key(owner: $0.owner, repo: $0.repo, name: $0.branch)] }) }
 }
 
 /// Repos offered in the tag picker, as `owner/name`, newest push first

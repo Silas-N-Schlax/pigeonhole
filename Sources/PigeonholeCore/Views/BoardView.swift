@@ -223,7 +223,7 @@ private struct PRCard: View {
     var body: some View {
         let item = BoardItem.pullRequest(pr)
         Button {
-            state.open(item)
+            state.open(item, other: NSEvent.modifierFlags.contains(.command))
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 Text(pr.title)
@@ -254,7 +254,7 @@ private struct PRCard: View {
                         .layoutPriority(1)
                 }
                 .foregroundStyle(theme.faint)
-                CardChips(status: Status(pr), tags: state.tags(for: pr))
+                CardChips(status: Status(pr), uncommitted: state.checkout(for: item)?.changedFiles ?? 0, tags: state.tags(for: pr))
                     .padding(.top, 3)
             }
             .padding(.horizontal, 12)
@@ -266,7 +266,7 @@ private struct PRCard: View {
         .buttonStyle(.pressable(scale: 0.985))
         .onHover { if $0 { state.select(item) } }
         .cardMenu(item)
-        .help("Open \(pr.fullRepo)#\(pr.number) in your browser")
+        .help(state.diffs.click == .diff ? "Open the diff. Hold ⌘ for GitHub" : "Open \(pr.fullRepo)#\(pr.number) in your browser. Hold ⌘ for the diff")
     }
 }
 
@@ -279,7 +279,7 @@ private struct BranchCard: View {
     var body: some View {
         let item = BoardItem.branch(branch)
         Button {
-            state.open(item)
+            state.open(item, other: NSEvent.modifierFlags.contains(.command))
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -302,7 +302,7 @@ private struct BranchCard: View {
                 .monospacedDigit()
                 .foregroundStyle(theme.faint)
                 .lineLimit(1)
-                CardChips(status: Status(branch), tags: state.tags(for: branch))
+                CardChips(status: Status(branch), uncommitted: state.checkout(for: item)?.changedFiles ?? 0, tags: state.tags(for: branch))
                     .padding(.top, 3)
             }
             .padding(.horizontal, 12)
@@ -314,7 +314,7 @@ private struct BranchCard: View {
         .buttonStyle(.pressable(scale: 0.985))
         .onHover { if $0 { state.select(item) } }
         .cardMenu(item)
-        .help(branch.isPushed
+        .help(state.diffs.click == .diff ? "Open the diff" : branch.isPushed
             ? "Compare \(branch.name) on GitHub, where you can open its PR"
             : "Not pushed yet. Opens the clone in Finder")
     }
@@ -323,12 +323,25 @@ private struct BranchCard: View {
 /// The status first, then the tags, wrapping onto a second row when a long
 /// status like "Approved · ready to merge" leaves no room.
 private struct CardChips: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.typography) private var type
     let status: Status
+    let uncommitted: Int
     let tags: [Tag]
 
     var body: some View {
         FlowLayout(spacing: 4) {
             StatusChip(status: status)
+            if uncommitted > 0 {
+                Text("\(uncommitted) uncommitted")
+                    .font(type.ui(11, .medium))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .foregroundStyle(theme.tag(2).text)
+                    .padding(.horizontal, 8)
+                    .frame(height: 20)
+                    .background(Capsule().fill(theme.tag(2).fill))
+            }
             ForEach(tags) { TagChip(name: $0.name, slot: $0.colorSlot) }
         }
     }
@@ -413,7 +426,7 @@ private struct ReviewRow: View {
     var body: some View {
         let item = BoardItem.pullRequest(pr)
         Button {
-            state.open(item)
+            state.open(item, other: NSEvent.modifierFlags.contains(.command))
         } label: {
             HStack(spacing: 12) {
                 Text(pr.author.prefix(2).uppercased())
@@ -560,6 +573,9 @@ private struct CardMenu: ViewModifier {
 
     func body(content: Content) -> some View {
         content.contextMenu {
+            Button("Open diff") { state.open(item, other: state.diffs.click == .gitHub) }
+            Button("Open on GitHub") { state.open(item, other: state.diffs.click == .diff) }
+            Divider()
             Button("Copy \(state.copyText(for: item))") { state.copy(item) }
             Divider()
             Button("Hide from board") { state.hide(item) }

@@ -1,5 +1,6 @@
 import AppKit
 @testable import PigeonholeCore
+import PigeonholeDiff
 import SwiftUI
 
 // `swift run PigeonholeSnapshots <dir>` writes the README screenshots there.
@@ -71,7 +72,17 @@ func makeState(theme: Theme) async -> AppState {
         connect: { SampleGitHub() },
         defaults: UserDefaults(suiteName: "pigeonhole-snapshots-\(UUID().uuidString)")!,
         tagStore: TagStore(directory: scratch),
-        scanBranches: { _ in branches }
+        scanBranches: { _ in branches },
+        scanCheckouts: { _ in
+            func folder(_ owner: String, _ repo: String, _ branch: String, _ files: Int, isDefault: Bool = false) -> Checkout {
+                Checkout(directory: URL(fileURLWithPath: "/tmp/\(repo)"), owner: owner, repo: repo, branch: branch,
+                         isDefaultBranch: isDefault, changedFiles: files, changedAt: Date().addingTimeInterval(-720))
+            }
+            return [
+                folder("northwind", "web", "event-menus", 4), folder(viewer, "abacus", "rate-limit-retries", 2),
+                folder(viewer, "switchboard", "main", 1, isDefault: true),
+            ]
+        }
     )
     state.themeID = theme.id
     let client = state.addTag()
@@ -170,6 +181,87 @@ func run() async {
     }
     snapshot(rounded(.appearance), size: settingsSize, dark: false, padding: 40, to: "settings-appearance.png")
     snapshot(rounded(.tags), size: settingsSize, dark: false, padding: 40, to: "settings-tags.png")
+    snapshot(rounded(.general), size: settingsSize, dark: false, padding: 40, to: "settings-general.png")
+    snapshot(rounded(.shortcuts), size: settingsSize, dark: false, padding: 40, to: "settings-shortcuts.png")
 }
 
-await run()
+/// A diff window as macOS draws it, title bar buttons and all.
+@MainActor
+func snapshot(_ session: DiffSession, _ state: AppState, to name: String) async {
+    let size = CGSize(width: 1280, height: 800)
+    let window = DiffWindow(session: session, state: state)
+    let hosting = window.contentView!
+    window.setFrame(NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size), display: false)
+    window.orderFrontRegardless()
+    for _ in 0..<10 {
+        try? await Task.sleep(for: .milliseconds(80))
+        hosting.layoutSubtreeIfNeeded()
+        window.placeButtons()
+    }
+    guard let frame = hosting.superview,
+          let rep = NSBitmapImageRep(
+              bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8,
+              samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+          ) else { return }
+    rep.size = size
+    frame.cacheDisplay(in: frame.bounds, to: rep)
+    window.orderOut(nil)
+    let url = outputDirectory.appendingPathComponent(name)
+    try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    print("wrote \(url.path)")
+}
+
+@MainActor
+func runDiffs() async throws {
+    let project = try SampleProject()
+    defer { project.remove() }
+    drawFaces()
+    CodeStyle.editorFamilies = await SyntaxHighlighter.shared.fontFamilies
+    let pr = board.mine.first { $0.branch == "event-menus" }!
+
+    func open(_ theme: Theme, ready: Bool = false) async -> (DiffSession, AppState) {
+        let state = AppState(
+            connect: { SampleReview(isReady: ready) },
+            defaults: UserDefaults(suiteName: "pigeonhole-snapshots-\(UUID().uuidString)")!,
+            tagStore: TagStore(directory: project.root), scanBranches: { _ in branches },
+            scanCheckouts: { _ in [Checkout(directory: project.folder, owner: "northwind", repo: "web", branch: "event-menus", changedFiles: 4)] }
+        )
+        state.themeID = theme.id
+        await state.refresh()
+        let session = state.diffSession(for: state.target(for: .pullRequest(pr)))
+        await session.checkForUpdates(quietly: true)
+        await session.settle()
+        return (session, state)
+    }
+
+    let (dark, darkState) = await open(.walnut)
+    dark.selectedFile = "work|app/models/menu.rb"
+    await dark.settle()
+    await snapshot(dark, darkState, to: "diff.png")
+    dark.perform(.sideBySide)
+    await snapshot(dark, darkState, to: "diff-side-by-side.png")
+    dark.perform(.sideBySide)
+    dark.perform(.sync)
+    await snapshot(dark, darkState, to: "diff-sync.png")
+    dark.perform(.sync)
+    dark.perform(.history)
+    await dark.settle()
+    await snapshot(dark, darkState, to: "diff-history.png")
+    dark.perform(.pullRequest)
+    await snapshot(dark, darkState, to: "diff-comments.png")
+    dark.perform(.stashes)
+    await snapshot(dark, darkState, to: "diff-stashes.png")
+    dark.perform(.goTo)
+    await snapshot(dark, darkState, to: "diff-go-to.png")
+
+    let (light, lightState) = await open(.mailroom, ready: true)
+    light.selectedFile = "work|app/models/menu.rb"
+    light.perform(.pullRequest)
+    await light.settle()
+    await snapshot(light, lightState, to: "diff-merge.png")
+    light.perform(.pullRequest)
+    await snapshot(light, lightState, to: "diff-mailroom.png")
+}
+
+if CommandLine.arguments.dropFirst(2).first != "diffs" { await run() }
+try await runDiffs()

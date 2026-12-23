@@ -4,6 +4,14 @@ import Foundation
 @testable import PigeonholeCore
 
 // Run with `swift run PigeonholeChecks`. Exits non-zero if anything fails.
+// Name a group, like `swift run PigeonholeChecks repository`, to run only it.
+
+let groups: [String: @MainActor () async -> Void] = [
+    "repository": repositoryChecks,
+    "syntax": syntaxChecks,
+    "layout": layoutChecks,
+    "session": sessionChecks,
+]
 
 var failures = 0
 var currentCase = "<no case>"
@@ -29,6 +37,16 @@ func fail(_ message: String) {
 }
 
 let base = Date(timeIntervalSince1970: 1_790_000_000)
+
+@MainActor
+func finish() -> Never {
+    print(failures == 0 ? "✓ all checks passed" : "\(failures) check(s) failed")
+    exit(failures == 0 ? 0 : 1)
+}
+
+let asked = CommandLine.arguments.dropFirst().filter { $0 != "board" }
+for name in asked { await groups[name]?() }
+if !asked.isEmpty { finish() }
 
 func pr(
     _ title: String = "Something",
@@ -750,5 +768,7 @@ await check("hide and undo by key, cycle filters, and the palette runs commands"
     }
 }
 
-print(failures == 0 ? "✓ all checks passed" : "\(failures) check(s) failed")
-exit(failures == 0 ? 0 : 1)
+if CommandLine.arguments.count == 1 {
+    for group in groups.values { await group() }
+}
+finish()

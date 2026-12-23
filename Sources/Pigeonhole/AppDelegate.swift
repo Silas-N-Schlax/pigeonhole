@@ -1,5 +1,6 @@
 import AppKit
 import PigeonholeCore
+import PigeonholeDiff
 import SwiftUI
 
 @main
@@ -16,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private var board: BoardWindow!
     private var settings: NSWindow?
+    private var diffs: DiffWindows!
     /// When the board last hid itself on losing key. A click on the status
     /// item takes key first, so without this the click that should close
     /// the board would hide it and then open it straight back up.
@@ -29,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.mainMenu = Self.buildMainMenu()
         NSApp.applicationIconImage = MarkImage.appIcon()
         state = AppState()
+        diffs = DiffWindows(state)
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
@@ -41,14 +44,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         board = makeBoardWindow()
 
-        HotKeyCenter.shared.onPress = { [weak self] in self?.toggleBoard(returningFocus: true) }
-        HotKeyCenter.shared.register(state.hotKey)
-        state.onHotKeyChange = { HotKeyCenter.shared.register($0) }
+        HotKeyCenter.shared.onPress = { [weak self] slot in
+            switch slot {
+            case .board: self?.toggleBoard(returningFocus: true)
+            case .diffWindows: self?.diffs.toggle()
+            }
+        }
+        HotKeyCenter.shared.register(state.hotKey, for: .board)
+        state.onHotKeyChange = { HotKeyCenter.shared.register($0, for: .board) }
+        HotKeyCenter.shared.register(state.diffs.hotKey, for: .diffWindows)
+        state.diffs.onHotKeyChange = { HotKeyCenter.shared.register($0, for: .diffWindows) }
+        state.onOpenDiff = { [weak self] target in
+            self?.hideBoard()
+            self?.diffs.open(target)
+        }
+        Task { CodeStyle.editorFamilies = await SyntaxHighlighter.shared.fontFamilies }
         state.onOpenSettings = { [weak self] in self?.showSettings() }
 
         watchBoardKeys()
         followState()
         state.start()
+    }
+
+    /// A click on the Dock icon, which is only there with diffs open.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !diffs.isEmpty { diffs.bringForward() }
+        return false
     }
 
     // MARK: - Board
@@ -227,6 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         board?.appearance = appearance
         settings?.appearance = appearance
         settings?.backgroundColor = theme.windowColor
+        diffs.apply(theme)
     }
 
     // MARK: - Main menu
@@ -245,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Pigeonhole", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(
             withTitle: "Quit Pigeonhole",
             action: #selector(NSApplication.terminate(_:)),
@@ -264,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         main.addItem(submenu: windowMenu, title: "Window")
 
         return main

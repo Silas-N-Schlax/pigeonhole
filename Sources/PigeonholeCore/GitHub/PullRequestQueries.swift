@@ -1,0 +1,300 @@
+import Foundation
+import PigeonholeDiff
+
+extension Queries {
+    static let pullRequest = """
+    query($owner: String!, $repo: String!, $number: Int!) {
+      repository(owner: $owner, name: $repo) {
+        squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerPermission
+        pullRequest(number: $number) {
+          id number title body url state isDraft createdAt headRefOid baseRefName headRefName
+          mergeable mergeStateStatus reviewDecision
+          author { ...who }
+          reviewRequests(first: 20) { nodes { requestedReviewer { 
+            ... on User { ...who } ... on Bot { ...who } ... on Mannequin { ...who }
+            ... on Team { login: name teamAvatar: avatarUrl(size: 80) }
+          } } }
+          latestOpinionatedReviews(first: 20) { nodes { state author { ...who } } }
+          comments(last: 100) { nodes { id body createdAt author { ...who } } }
+          reviews(last: 100) { nodes { id body state createdAt author { ...who } } }
+          reviewThreads(first: 100) { ...threads }
+          commits(last: 100) { totalCount nodes { commit {
+            oid abbreviatedOid messageHeadline committedDate
+            author { name user { login avatarUrl(size: 80) } }
+            statusCheckRollup { state }
+          } } }
+        }
+      }
+    }
+    \(fragments)
+    """
+
+    static let moreThreads = """
+    query($id: ID!, $after: String!) {
+      node(id: $id) { ... on PullRequest { reviewThreads(first: 100, after: $after) { ...threads } } }
+    }
+    \(fragments)
+    """
+
+    private static let fragments = """
+    fragment who on Actor { login avatarUrl(size: 80) }
+    fragment threads on PullRequestReviewThreadConnection {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id isResolved path line originalLine diffSide viewerCanReply viewerCanResolve
+        comments(first: 100) { nodes { id body diffHunk createdAt author { ...who } } }
+      }
+    }
+    """
+
+    static let reply = """
+    mutation($id: ID!, $body: String!) {
+      addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, body: $body}) { clientMutationId }
+    }
+    """
+
+    static let comment = """
+    mutation($id: ID!, $body: String!) { addComment(input: {subjectId: $id, body: $body}) { clientMutationId } }
+    """
+
+    static let resolve = """
+    mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { clientMutationId } }
+    """
+
+    /// The head commit goes along, so a push you haven't seen yet stops the
+    /// merge instead of slipping in with it.
+    static let merge = """
+    mutation($id: ID!, $method: PullRequestMergeMethod!, $title: String, $head: GitObjectID!) {
+      mergePullRequest(input: {pullRequestId: $id, mergeMethod: $method, commitHeadline: $title, expectedHeadOid: $head}) { clientMutationId }
+    }
+    """
+}
+
+extension GitHubAPI {
+    public func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails {
+        let reply = try await send(Queries.pullRequest, variables: ["owner": owner, "repo": repo, "number": number])
+        let data = try GraphQL.decode(DetailsData.self, from: reply)
+        guard var details = data.details else {
+            // Says so when an org wants single sign-on, for one.
+            throw GitHubError.graphQL(Self.refusal(in: reply) ?? "GitHub couldn’t find that PR")
+        }
+        var next = data.nextThreads
+        for _ in 1..<AppConfig.Search.maxThreadPages {
+            guard let after = next else { break }
+            let more: MoreThreads = try await post(Queries.moreThreads, variables: ["id": details.id, "after": after])
+            details.threads += more.node?.reviewThreads.threads ?? []
+            next = more.node?.reviewThreads.next
+        }
+        details.threads.sort { $0.comments[0].date < $1.comments[0].date }
+        return details
+    }
+
+    private static func refusal(in data: Data) -> String? {
+        struct Reply: Decodable { let errors: [GraphQL.Message]? }
+        return (try? JSONDecoder().decode(Reply.self, from: data))?.errors?.first?.message
+    }
+
+    public func reply(to thread: String, body: String) async throws {
+        try await change(Queries.reply, ["id": thread, "body": body])
+    }
+
+    public func comment(on pullRequest: String, body: String) async throws {
+        try await change(Queries.comment, ["id": pullRequest, "body": body])
+    }
+
+    public func resolve(thread: String) async throws { try await change(Queries.resolve, ["id": thread]) }
+
+    public func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws {
+        var variables = ["id": pullRequest.id, "method": method.rawValue, "head": pullRequest.headCommit]
+        variables["title"] = title
+        try await change(Queries.merge, variables)
+    }
+
+    /// Unlike a read, half an answer here means it didn't happen.
+    private func change(_ query: String, _ variables: [String: String]) async throws {
+        let data = try await send(query, variables: variables)
+        if let message = Self.refusal(in: data) { throw GitHubError.graphQL(message) }
+    }
+
+    public func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] {
+        try await diff(at: "repos/\(owner)/\(repo)/pulls/\(number)")
+    }
+
+    public func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff] {
+        try await diff(at: "repos/\(owner)/\(repo)/commits/\(commit)")
+    }
+
+    private func diff(at path: String) async throws -> [FileDiff] {
+        var request = URLRequest(url: endpoint.deletingLastPathComponent().appendingPathComponent(path))
+        request.setValue("application/vnd.github.diff", forHTTPHeaderField: "Accept")
+        return DiffParser.parse(try await load(request))
+    }
+}
+
+struct DetailsData: Decodable {
+    struct Who: Decodable {
+        let login: String?
+        let avatarUrl: URL?
+        let teamAvatar: URL?
+
+        var person: Person { login.map { Person(login: $0, avatar: avatarUrl ?? teamAvatar) } ?? .ghost }
+    }
+
+    struct Request: Decodable { let requestedReviewer: Who? }
+
+    struct Review: Decodable {
+        let state: String
+        let author: Who?
+    }
+
+    struct Note: Decodable {
+        let id: String
+        let body: String
+        let createdAt: Date
+        let author: Who?
+        let diffHunk: String?
+        let state: String?
+
+        var comment: Comment { Comment(id: id, author: author?.person ?? .ghost, body: body, date: createdAt) }
+    }
+
+    struct Thread: Decodable {
+        let id: String
+        let isResolved: Bool
+        let path: String
+        let line: Int?
+        let originalLine: Int?
+        let diffSide: String
+        let viewerCanReply: Bool
+        let viewerCanResolve: Bool
+        let comments: Nodes<Note>
+
+        var thread: CommentThread {
+            // The commented line is the last one of the hunk.
+            let last = comments.items.first?.diffHunk?.split(separator: "\n").last
+            return CommentThread(
+                id: id, path: path, line: line, isOnOldSide: diffSide == "LEFT",
+                snippet: last.map { $0.dropFirst().trimmingCharacters(in: .whitespaces) },
+                isResolved: isResolved, canReply: viewerCanReply, canResolve: viewerCanResolve,
+                comments: comments.items.map(\.comment)
+            )
+        }
+    }
+
+    struct Threads: Decodable {
+        let pageInfo: RepoPage.PageInfo?
+        let nodes: [Lossy<Thread>]
+
+        var threads: [CommentThread] { nodes.compactMap(\.value?.thread).filter { !$0.comments.isEmpty } }
+        var next: String? { pageInfo?.hasNextPage == true ? pageInfo?.endCursor : nil }
+    }
+
+    struct CommitNode: Decodable {
+        struct Body: Decodable {
+            struct Author: Decodable {
+                let name: String?
+                let user: Who?
+            }
+
+            let oid: String
+            let abbreviatedOid: String
+            let messageHeadline: String
+            let committedDate: Date
+            let author: Author?
+            let statusCheckRollup: PRNode.CommitNode.Commit.Rollup?
+        }
+
+        let commit: Body
+    }
+
+    struct Commits: Decodable {
+        let totalCount: Int
+        let nodes: [Lossy<CommitNode>]
+    }
+
+    struct Node: Decodable {
+        let id: String
+        let number: Int
+        let title: String
+        let body: String
+        let url: URL
+        let state: String
+        let isDraft: Bool
+        let createdAt: Date
+        let headRefOid: String
+        let baseRefName: String
+        let headRefName: String
+        let mergeable: String
+        let mergeStateStatus: String
+        let reviewDecision: String?
+        let author: Who?
+        let reviewRequests: Nodes<Request>
+        let latestOpinionatedReviews: Nodes<Review>
+        let comments: Nodes<Note>
+        let reviews: Nodes<Note>
+        let reviewThreads: Threads
+        let commits: Commits
+    }
+
+    struct Repository: Decodable {
+        let squashMergeAllowed: Bool
+        let mergeCommitAllowed: Bool
+        let rebaseMergeAllowed: Bool
+        let viewerPermission: String?
+        let pullRequest: Node?
+    }
+
+    let repository: Repository?
+
+    var nextThreads: String? { repository?.pullRequest?.reviewThreads.next }
+
+    var details: PullRequestDetails? {
+        guard let repository, let node = repository.pullRequest else { return nil }
+        let commits = node.commits.nodes.compactMap(\.value?.commit)
+        let asked = node.reviewRequests.items.compactMap(\.requestedReviewer).filter { $0.login != nil }.map(\.person)
+        let reviewed = node.latestOpinionatedReviews.items.compactMap { review -> Reviewer? in
+            let person = review.author?.person ?? .ghost
+            // Asked again since, so the old verdict no longer stands.
+            guard !asked.contains(person) else { return nil }
+            switch review.state {
+            case "APPROVED": return Reviewer(person: person, verdict: .approved)
+            case "CHANGES_REQUESTED": return Reviewer(person: person, verdict: .changesRequested)
+            default: return nil
+            }
+        }
+        // A review's own message isn't a thread, but reads like a comment.
+        // One you haven't submitted yet isn't for anyone to see.
+        let notes = (node.comments.items + node.reviews.items.filter { !$0.body.isEmpty && $0.state != "PENDING" })
+            .map { CommentThread(id: $0.id, comments: [$0.comment]) }
+        let threads = (notes + node.reviewThreads.threads)
+            .sorted { $0.comments[0].date < $1.comments[0].date }
+        let methods: [MergeMethod] = [
+            repository.squashMergeAllowed ? .squash : nil, repository.mergeCommitAllowed ? .merge : nil,
+            repository.rebaseMergeAllowed ? .rebase : nil,
+        ].compactMap { $0 }
+        return PullRequestDetails(
+            id: node.id, number: node.number, title: node.title, body: node.body, url: node.url,
+            state: PullRequestDetails.State(rawValue: node.state) ?? .open, isDraft: node.isDraft, createdAt: node.createdAt,
+            author: node.author?.person ?? .ghost, base: node.baseRefName, head: node.headRefName, headCommit: node.headRefOid,
+            mergeable: PullRequestDetails.Mergeable(rawValue: node.mergeable) ?? .unknown, mergeState: node.mergeStateStatus,
+            reviewDecision: node.reviewDecision.flatMap(ReviewDecision.init(rawValue:)),
+            checks: CheckState(rollup: commits.last?.statusCheckRollup?.state),
+            reviewers: reviewed + asked.map { Reviewer(person: $0, verdict: .waiting) },
+            threads: threads,
+            commits: commits.reversed().map {
+                Commit(id: $0.oid, shortID: $0.abbreviatedOid, subject: $0.messageHeadline, author: $0.author?.user?.login ?? $0.author?.name ?? "ghost",
+                       email: "", date: $0.committedDate, isPushed: true, isOwn: true)
+            },
+            commitCount: node.commits.totalCount,
+            commitAuthors: Dictionary(commits.compactMap { commit in commit.author?.user.map { (commit.oid, $0.person) } }, uniquingKeysWith: { $1 }),
+            methods: methods,
+            canMerge: ["ADMIN", "MAINTAIN", "WRITE"].contains(repository.viewerPermission ?? "")
+        )
+    }
+}
+
+struct MoreThreads: Decodable {
+    struct Node: Decodable { let reviewThreads: DetailsData.Threads }
+
+    let node: Node?
+}

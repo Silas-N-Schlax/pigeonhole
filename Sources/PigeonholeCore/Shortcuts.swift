@@ -24,6 +24,7 @@ public struct Shortcut: Identifiable, Equatable {
         Shortcut(command: .undoHide, title: "Bring back last hidden", keys: ["U"], group: .card),
         Shortcut(command: .showTab(.mine), title: "Show My PRs", keys: ["1"], group: .board),
         Shortcut(command: .showTab(.reviews), title: "Show Reviews", keys: ["2"], group: .board),
+        Shortcut(command: .showFilters, title: "Choose filters", keys: ["F"], group: .board),
         Shortcut(command: .nextOwner, title: "Next owner filter", keys: ["O"], group: .board),
         Shortcut(command: .nextTag, title: "Next tag filter", keys: ["T"], group: .board),
         Shortcut(command: .clearFilters, title: "Clear filters", keys: ["⌫"], group: .board),

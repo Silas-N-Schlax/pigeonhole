@@ -25,6 +25,11 @@ public enum AppConfig {
         public static let paletteInset: CGFloat = 6
         public static let paletteRowHeight: CGFloat = 32
         public static let keyCapHeight: CGFloat = 18
+        public static let filterMenuWidth: CGFloat = 236
+        public static let filterMenuHeight: CGFloat = 380
+        /// Just under the filter button, lined up with its right edge.
+        public static let filterMenuTop: CGFloat = 44
+        public static let filterMenuTrailing: CGFloat = 54
     }
 
     /// Corner radii, each built from the shape inside it plus the gap

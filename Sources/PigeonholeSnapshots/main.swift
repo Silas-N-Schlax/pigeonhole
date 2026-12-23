@@ -146,6 +146,12 @@ func run() async {
         size: AppConfig.Window.boardSize, dark: true, padding: 40, to: "board-walnut.png"
     )
 
+    light.filter = BoardFilter(owners: [.personal, .owner("northwind")], tags: Set(light.tags.prefix(2).map { .tag($0.id) }))
+    light.filterIndex = 1
+    snapshot(boardView, size: AppConfig.Window.boardSize, dark: false, padding: 40, to: "filters.png")
+    light.filterIndex = nil
+    light.filter = BoardFilter()
+
     light.tab = .reviews
     snapshot(boardView, size: AppConfig.Window.boardSize, dark: false, padding: 40, to: "reviews.png")
     light.tab = .mine

@@ -23,6 +23,19 @@ public struct BoardView: View {
             theme.line.frame(height: 1)
             BoardFooter(openSettings: openSettings)
         }
+        .overlay(alignment: .topTrailing) {
+            if state.filterIndex != nil {
+                ZStack(alignment: .topTrailing) {
+                    // Clicking anywhere else closes it, as a menu would.
+                    Color.clear.contentShape(Rectangle()).onTapGesture { state.filterIndex = nil }
+                    FilterMenu()
+                        .padding(.top, AppConfig.Board.filterMenuTop)
+                        .padding(.trailing, AppConfig.Board.filterMenuTrailing)
+                }
+                .transition(.lift(reduceMotion: reduceMotion))
+            }
+        }
+        .animation(.smooth(duration: AppConfig.Motion.quick), value: state.filterIndex != nil)
         .overlay {
             if state.palette != nil {
                 theme.scrim
@@ -124,7 +137,7 @@ private struct BoardHeader: View {
                 selection: $state.tab
             )
             Spacer(minLength: 0)
-            FilterMenu()
+            FilterButton()
             IconButton(help: "Refresh (R)") {
                 Task { await state.refresh() }
             } label: {
@@ -145,77 +158,6 @@ private struct BoardHeader: View {
         .padding(.leading, 16)
         .padding(.trailing, 12)
         .padding(.vertical, 10)
-    }
-}
-
-/// A native menu rather than a popover: a popover would take key status
-/// from the board, and the board hides when it loses key.
-private struct FilterMenu: View {
-    @Environment(AppState.self) private var state
-    @Environment(\.theme) private var theme
-    @Environment(\.typography) private var type
-
-    var body: some View {
-        Menu {
-            Section("Owner") {
-                option("All", count: state.count(owner: .all), on: state.filter.owner == .all) {
-                    state.filter.owner = .all
-                }
-                option("Personal", count: state.count(owner: .personal), on: state.filter.owner == .personal) {
-                    state.filter.owner = .personal
-                }
-                ForEach(state.otherOwners, id: \.self) { owner in
-                    option(owner, count: state.count(owner: .owner(owner)), on: state.filter.owner == .owner(owner)) {
-                        state.filter.owner = .owner(owner)
-                    }
-                }
-            }
-            Section("Tag") {
-                option("Any tag", count: state.count(tag: .any), on: state.filter.tag == .any) {
-                    state.filter.tag = .any
-                }
-                ForEach(state.tags) { tag in
-                    option(tag.name, count: state.count(tag: .tag(tag.id)), on: state.filter.tag == .tag(tag.id)) {
-                        state.filter.tag = .tag(tag.id)
-                    }
-                }
-                option("Untagged", count: state.count(tag: .untagged), on: state.filter.tag == .untagged) {
-                    state.filter.tag = .untagged
-                }
-            }
-        } label: {
-            Text(state.filterLabel)
-                .font(type.ui(12.5))
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .foregroundStyle(theme.text)
-        .padding(.leading, state.activeFilterTag == nil ? 10 : 18)
-        .padding(.trailing, 6)
-        .frame(height: 28)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(theme.control)
-                .shadow(color: theme.lift, radius: 1, y: 1)
-        )
-        .overlay(alignment: .leading) {
-            if let tag = state.activeFilterTag {
-                Dot(color: theme.tag(tag.colorSlot).dot, size: 6).padding(.leading, 9)
-            }
-        }
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.ring))
-        .help("Filter by owner (O) or tag (T). ⌫ clears.")
-    }
-
-    @ViewBuilder
-    private func option(_ title: String, count: Int, on: Bool, _ pick: @escaping () -> Void) -> some View {
-        Button(action: pick) {
-            if on {
-                Label("\(title)   \(count)", systemImage: "checkmark")
-            } else {
-                Text("\(title)   \(count)")
-            }
-        }
     }
 }
 
@@ -291,7 +233,7 @@ private struct PRCard: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 4) {
-                    RepoName(pr: pr, showOwner: state.filter.owner == .all)
+                    RepoName(pr: pr, showOwner: state.showsOwners)
                     Text("#\(pr.number)")
                     Text("·")
                     Text(Age.short(from: pr.updatedAt, to: state.now))
@@ -352,7 +294,7 @@ private struct BranchCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 4) {
-                    RepoName(owner: branch.owner, repo: branch.repo, showOwner: state.filter.owner == .all)
+                    RepoName(owner: branch.owner, repo: branch.repo, showOwner: state.showsOwners)
                     Text("·")
                     Text(Age.short(from: branch.updatedAt, to: state.now))
                 }

@@ -129,9 +129,9 @@ let side = Tag(name: "Side", colorSlot: 3, repos: ["silasns/pigeonhole", "northw
 check("owner filter") {
     let mine = pr(owner: "Silas-N-Schlax")
     let org = pr(owner: "northwind", repo: "web")
-    expect(BoardFilter(owner: .personal).matches(mine, viewer: "silas-n-schlax", tags: []), "personal ignores case")
-    expect(!BoardFilter(owner: .personal).matches(org, viewer: "Silas-N-Schlax", tags: []), "org isn't personal")
-    expect(BoardFilter(owner: .owner("northwind")).matches(org, viewer: "x", tags: []), "named owner")
+    expect(BoardFilter(owners: [.personal]).matches(mine, viewer: "silas-n-schlax", tags: []), "personal ignores case")
+    expect(!BoardFilter(owners: [.personal]).matches(org, viewer: "Silas-N-Schlax", tags: []), "org isn't personal")
+    expect(BoardFilter(owners: [.owner("northwind")]).matches(org, viewer: "x", tags: []), "named owner")
     expect(BoardFilter().matches(org, viewer: "x", tags: []), "all")
 }
 
@@ -139,18 +139,34 @@ check("tag filter, including untagged and repos in two tags") {
     let web = pr(owner: "northwind", repo: "web")
     let api = pr(owner: "northwind", repo: "api")
     let tags = [client, side]
-    expect(BoardFilter(tag: .tag(client.id)).matches(web, viewer: "x", tags: tags), "client")
-    expect(BoardFilter(tag: .tag(side.id)).matches(web, viewer: "x", tags: tags), "same repo in side")
-    expect(!BoardFilter(tag: .tag(client.id)).matches(api, viewer: "x", tags: tags), "api isn't client")
-    expect(BoardFilter(tag: .untagged).matches(api, viewer: "x", tags: tags), "api is untagged")
-    expect(!BoardFilter(tag: .untagged).matches(web, viewer: "x", tags: tags), "web is tagged")
-    expect(!BoardFilter(tag: .tag(UUID())).matches(web, viewer: "x", tags: tags), "deleted tag matches nothing")
+    expect(BoardFilter(tags: [.tag(client.id)]).matches(web, viewer: "x", tags: tags), "client")
+    expect(BoardFilter(tags: [.tag(side.id)]).matches(web, viewer: "x", tags: tags), "same repo in side")
+    expect(!BoardFilter(tags: [.tag(client.id)]).matches(api, viewer: "x", tags: tags), "api isn't client")
+    expect(BoardFilter(tags: [.untagged]).matches(api, viewer: "x", tags: tags), "api is untagged")
+    expect(!BoardFilter(tags: [.untagged]).matches(web, viewer: "x", tags: tags), "web is tagged")
+    expect(!BoardFilter(tags: [.tag(UUID())]).matches(web, viewer: "x", tags: tags), "deleted tag matches nothing")
 }
 
 check("both filters at once") {
-    let filter = BoardFilter(owner: .owner("northwind"), tag: .tag(client.id))
+    let filter = BoardFilter(owners: [.owner("northwind")], tags: [.tag(client.id)])
     expect(filter.matches(pr(owner: "northwind", repo: "web"), viewer: "x", tags: [client]), "both hold")
     expect(!filter.matches(pr(owner: "fieldkit", repo: "web"), viewer: "x", tags: [client]), "wrong owner")
+}
+
+check("several owners and several tags") {
+    let filter = BoardFilter(owners: [.personal, .owner("northwind")], tags: [.tag(client.id), .tag(side.id)])
+    func shows(_ owner: String, _ repo: String) -> Bool {
+        filter.matches(pr(owner: owner, repo: repo), viewer: "silasns", tags: [client, side])
+    }
+    expect(shows("silasns", "pigeonhole") && shows("northwind", "web"), "any owner with any tag")
+    expect(!shows("northwind", "api"), "right owner, no tag")
+    expect(!shows("fieldkit", "web"), "wrong owner")
+    expect(BoardFilter(tags: [.tag(client.id), .untagged]).matches(pr(owner: "northwind", repo: "api"), viewer: "x", tags: [client]), "or untagged")
+    var picked = BoardFilter()
+    picked.toggle(.owner(.personal))
+    picked.toggle(.tag(.untagged))
+    picked.toggle(.owner(.personal))
+    expect(picked == BoardFilter(tags: [.untagged]), "picking twice unpicks")
 }
 
 // MARK: - Decoding
@@ -415,7 +431,7 @@ check("palette filters by every word and wraps its highlight") {
     var palette = ShortcutPalette()
     expect(palette.matches == Shortcut.all, "everything to start")
     palette.type("filt")
-    expect(palette.matches.map(\.title) == ["Next owner filter", "Next tag filter", "Clear filters"], "\(palette.matches.map(\.title))")
+    expect(palette.matches.map(\.title) == ["Choose filters", "Next owner filter", "Next tag filter", "Clear filters"], "\(palette.matches.map(\.title))")
     palette.type(" tag")
     expect(palette.highlighted?.command == .nextTag, "two words")
     palette.erase()
@@ -476,14 +492,14 @@ await check("refresh fills the slots, and tags follow their repos") {
         let id = state.addTag()
         state.renameTag(id, to: "Work")
         state.toggleRepo("org/x", in: id)
-        state.filter.tag = .tag(id)
+        state.filter.tags = [.tag(id)]
         expect(state.visible(in: .needsAction).count == 1, "tagged one shows")
         expect(state.visible(in: .inReview).isEmpty, "untagged one hides")
         expect(state.filterLabel == "Work", state.filterLabel)
-        state.filter.owner = .personal
+        state.filter.owners = [.personal]
         expect(state.filterLabel == "Personal · Work", state.filterLabel)
         state.deleteTag(id)
-        expect(state.filter.tag == .any, "deleting the filtered tag clears the filter")
+        expect(state.filter.tags.isEmpty, "deleting the filtered tag clears the filter")
         expect(TagStore(directory: directory).load().isEmpty, "delete saved")
     }
 }
@@ -510,9 +526,9 @@ await check("keyboard selection walks the visible board and resets on tab and op
         expect(state.selectedItem?.title == "draft", "first press picks the first card")
         state.perform(.move(.right))
         expect(state.selectedItem?.title == "ready", "skips the empty In review column")
-        state.filter.owner = .personal
+        state.filter.owners = [.personal]
         expect(state.selectedItem?.title == "draft", "filtered away, lands on the neighbour")
-        state.filter.owner = .all
+        state.filter.owners = []
 
         state.perform(.switchTab)
         expect(state.tab == .reviews && state.selectedItem == nil, "tab switch clears")
@@ -552,10 +568,10 @@ await check("branches without a PR join In progress, and hidden cards leave") {
     await MainActor.run {
         let titles = state.visible(in: .inProgress).map(\.title)
         expect(titles == ["open", "fresh", "side"], "\(titles)")
-        state.filter.owner = .owner("org")
+        state.filter.owners = [.owner("org")]
         expect(state.visible(in: .inProgress).map(\.title) == ["side"], "owner filter applies to branches")
-        expect(state.count(owner: .owner("org")) == 2, "counts include branches")
-        state.filter.owner = .all
+        expect(state.count(.owner(.owner("org"))) == 2, "counts include branches")
+        state.filter.owners = []
 
         state.activityWindow = .days14
         expect(state.visible(in: .inProgress).isEmpty, "branches keep to the activity window")
@@ -680,17 +696,37 @@ await check("hide and undo by key, cycle filters, and the palette runs commands"
         expect(state.selectedItem?.title == "draft", "and selects it")
 
         state.perform(.nextOwner)
-        expect(state.filter.owner == .personal, "all → personal")
+        expect(state.filter.owners == [.personal], "all → personal")
         state.perform(.nextOwner)
-        expect(state.filter.owner == .owner("org"), "personal → org")
+        expect(state.filter.owners == [.owner("org")], "personal → org")
         state.perform(.nextOwner)
-        expect(state.filter.owner == .all, "wraps")
+        expect(state.filter.owners.isEmpty, "wraps")
         let id = state.addTag()
         state.perform(.nextTag)
-        expect(state.filter.tag == .tag(id), "any → first tag")
+        expect(state.filter.tags == [.tag(id)], "any → first tag")
         state.perform(.nextTag)
-        expect(state.filter.tag == .untagged, "→ untagged")
-        state.filter.owner = .personal
+        expect(state.filter.tags == [.untagged], "→ untagged")
+        state.perform(.clearFilters)
+
+        state.perform(.showFilters)
+        expect(state.filterOptions == [.owner(.personal), .owner(.owner("org")), .tag(.tag(id)), .tag(.untagged)], "\(state.filterOptions)")
+        state.handle(.toggle)
+        state.handle(FilterKey.down)
+        state.handle(.toggle)
+        expect(state.filterIndex == 1 && state.filterLabel == "2 owners", "stays open: \(state.filterLabel)")
+        expect(state.visible(in: .inProgress).count == 2 && state.showsOwners, "both show")
+        state.handle(FilterKey.up)
+        state.handle(FilterKey.up)
+        state.handle(.toggle)
+        expect(state.filterLabel == "2 owners · Untagged", "wraps to the last: \(state.filterLabel)")
+        expect(state.count(.owner(.personal)) == 1 && state.count(.tag(.tag(id))) == 0, "each row counts by itself")
+        state.perform(.nextOwner)
+        expect(state.filter.owners.isEmpty, "stepping from several starts over")
+        state.filter.owners = [.owner("gone")]
+        expect(state.filterOptions.contains(.owner(.owner("gone"))), "a picked owner with no cards can be unpicked")
+        state.handle(FilterKey.close)
+        expect(state.filterIndex == nil, "escape closes it")
+        expect(FilterKey(keyCode: kVK_ANSI_J, modifiers: [], characters: "j") == .down && FilterKey(keyCode: kVK_ANSI_O, modifiers: [], characters: "o") == nil, "keys")
         state.perform(.clearFilters)
         expect(state.filter == BoardFilter(), "cleared")
 

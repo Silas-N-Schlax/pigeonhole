@@ -10,6 +10,7 @@ public enum BoardCommand: Equatable {
     case undoHide
     case switchTab
     case showTab(BoardTab)
+    case showFilters
     case nextOwner
     case nextTag
     case clearFilters
@@ -51,6 +52,7 @@ public enum BoardCommand: Equatable {
                 case "c": self = .copy
                 case "x": self = .hide
                 case "u": self = .undoHide
+                case "f": self = .showFilters
                 case "o": self = .nextOwner
                 case "t": self = .nextTag
                 case "r": self = .refresh
@@ -67,6 +69,34 @@ public enum BoardCommand: Equatable {
         switch self {
         case .open, .copy, .hide: true
         default: false
+        }
+    }
+}
+
+/// Keys that mean something else while the filter menu is open. The rest
+/// keep their board meaning.
+public enum FilterKey: Equatable {
+    case close, up, down, toggle
+
+    public init?(event: NSEvent) {
+        self.init(
+            keyCode: Int(event.keyCode), modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers
+        )
+    }
+
+    init?(keyCode: Int, modifiers: NSEvent.ModifierFlags, characters: String?) {
+        if modifiers.isDisjoint(with: [.command, .option, .control]) {
+            switch keyCode {
+            case kVK_Escape: self = .close; return
+            case kVK_Space: self = .toggle; return
+            default: break
+            }
+        }
+        switch BoardCommand(keyCode: keyCode, modifiers: modifiers, characters: characters) {
+        case .move(.up): self = .up
+        case .move(.down): self = .down
+        case .open: self = .toggle
+        default: return nil
         }
     }
 }

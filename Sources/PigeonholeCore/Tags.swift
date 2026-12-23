@@ -45,43 +45,65 @@ public struct TagStore {
 }
 
 public enum OwnerFilter: Hashable {
-    case all, personal
+    case personal
     case owner(String)
 }
 
 public enum TagFilter: Hashable {
-    case any, untagged
+    case untagged
     case tag(UUID)
 }
 
-/// The board's two filters. Both apply at once, so "northwind · Client" is
-/// one owner filter plus one tag filter.
+/// The board's two filters, each any number of picks. A card shows when it
+/// has any of the picked owners and any of the picked tags. A filter with
+/// nothing picked lets everything through.
 public struct BoardFilter: Equatable {
-    public var owner: OwnerFilter = .all
-    public var tag: TagFilter = .any
+    public var owners: Set<OwnerFilter> = []
+    public var tags: Set<TagFilter> = []
 
-    public init(owner: OwnerFilter = .all, tag: TagFilter = .any) {
-        self.owner = owner
-        self.tag = tag
+    public init(owners: Set<OwnerFilter> = [], tags: Set<TagFilter> = []) {
+        self.owners = owners
+        self.tags = tags
     }
 
-    public func matches(_ pr: some RepoScoped, viewer: String, tags: [Tag]) -> Bool {
-        Self.matches(pr, owner: owner, viewer: viewer) && Self.matches(pr, tag: tag, tags: tags)
+    public var isEmpty: Bool { owners.isEmpty && tags.isEmpty }
+
+    public func matches(_ pr: some RepoScoped, viewer: String, tags known: [Tag]) -> Bool {
+        (owners.isEmpty || owners.contains { Self.matches(pr, owner: $0, viewer: viewer) })
+            && (tags.isEmpty || tags.contains { Self.matches(pr, tag: $0, tags: known) })
     }
 
-    static func matches(_ pr: some RepoScoped, owner: OwnerFilter, viewer: String) -> Bool {
+    public func has(_ option: FilterOption) -> Bool {
+        switch option {
+        case .owner(let owner): owners.contains(owner)
+        case .tag(let tag): tags.contains(tag)
+        }
+    }
+
+    public mutating func toggle(_ option: FilterOption) {
+        switch option {
+        case .owner(let owner): owners.formSymmetricDifference([owner])
+        case .tag(let tag): tags.formSymmetricDifference([tag])
+        }
+    }
+
+    private static func matches(_ pr: some RepoScoped, owner: OwnerFilter, viewer: String) -> Bool {
         switch owner {
-        case .all: true
         case .personal: pr.owner.caseInsensitiveCompare(viewer) == .orderedSame
         case .owner(let name): pr.owner == name
         }
     }
 
-    static func matches(_ pr: some RepoScoped, tag: TagFilter, tags: [Tag]) -> Bool {
+    private static func matches(_ pr: some RepoScoped, tag: TagFilter, tags: [Tag]) -> Bool {
         switch tag {
-        case .any: true
         case .untagged: !tags.contains { $0.holds(pr.fullRepo) }
         case .tag(let id): tags.first { $0.id == id }?.holds(pr.fullRepo) ?? false
         }
     }
+}
+
+/// One row of the filter menu.
+public enum FilterOption: Hashable {
+    case owner(OwnerFilter)
+    case tag(TagFilter)
 }

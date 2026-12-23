@@ -82,6 +82,9 @@ public struct Theme: Identifiable, Equatable {
 
     public var good: Color { tag(3).dot }
     public var danger: Color { tag(0).text }
+    /// Edges that warn without stopping you.
+    public var caution: Color { tag(1).dot }
+    public var alarm: Color { tag(0).dot }
     public var added: Color { tag(3).text }
     public var removed: Color { tag(0).text }
 

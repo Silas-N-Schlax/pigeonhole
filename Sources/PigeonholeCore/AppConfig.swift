@@ -99,6 +99,10 @@ public enum AppConfig {
         public static let menuWidth: CGFloat = 500
         public static let menuListHeight: CGFloat = 424
         public static let avatar: CGFloat = 32
+        /// Git's usual advice for a commit's first line, and where GitHub
+        /// cuts it off.
+        public static let subjectAdvice = 50
+        public static let subjectCutoff = 72
     }
 
     public enum Refresh {

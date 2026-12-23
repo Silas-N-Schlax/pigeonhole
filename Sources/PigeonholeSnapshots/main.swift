@@ -238,6 +238,11 @@ func runDiffs() async throws {
     dark.selectedFile = "work|app/models/menu.rb"
     await dark.settle()
     await snapshot(dark, darkState, to: "diff.png")
+    dark.message = "Show the menu for each event on its own page, with prices"
+    await snapshot(dark, darkState, to: "diff-long-message.png")
+    dark.message = "Show the menu for each event on its own page, with prices and what each guest picked"
+    await snapshot(dark, darkState, to: "diff-longer-message.png")
+    dark.message = ""
     dark.perform(.sideBySide)
     await snapshot(dark, darkState, to: "diff-side-by-side.png")
     dark.perform(.sideBySide)

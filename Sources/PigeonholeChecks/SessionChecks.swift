@@ -676,6 +676,26 @@ func sessionChecks() async {
         expect(await window.leave() == "main: Nope", "a failure is passed on")
     }
 
+    await check("a long commit name warns but still commits") {
+        func letters(_ count: Int) -> String { String(repeating: "a", count: count) }
+        expect(SubjectLength("").warning == nil && SubjectLength(letters(50)).warning == nil, "50 is fine")
+        expect(SubjectLength(letters(51)).warning == .long && SubjectLength(letters(72)).warning == .long, "51 to 72 is long")
+        expect(SubjectLength(letters(73)).warning == .cutOff, "73 gets cut off")
+        expect(SubjectLength(letters(58)).label == "58/50" && SubjectLength(letters(80)).label == "80/72", "counts against the limit passed")
+        expect(SubjectLength("\n  Short  \n\n" + letters(90)).count == 5, "only the first line git keeps counts")
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.write("a.txt", "2\n")
+        let window = session(in: scratch)
+        await window.settle()
+        window.message = letters(90)
+        window.perform(.commit)
+        await window.settle()
+        expect(window.history.first?.subject == letters(90), "it still commits")
+    }
+
     await check("one page for uncommitted work, the whole branch and each commit") {
         let scratch = try ScratchRepo()
         defer { scratch.remove() }

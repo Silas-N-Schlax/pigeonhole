@@ -51,7 +51,8 @@ One window per folder, so each clone or worktree keeps to its own branch. It
 updates as you save.
 
 - **Stage, undo and commit** by file or by change. Anything you undo can be
-  put back with ⌘Z.
+  put back with ⌘Z. The message box turns orange when a commit's name passes 50
+  characters and red past 72, where GitHub cuts it off. You can still commit.
 - **The whole file**, or only the changes, in one column or side by side,
   colored with your VS Code theme when it's installed.
 - **Sync** pulls and pushes. It never force pushes or switches branches.

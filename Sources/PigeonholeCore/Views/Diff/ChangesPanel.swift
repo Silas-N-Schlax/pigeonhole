@@ -236,23 +236,34 @@ private struct CommitBox: View {
     var body: some View {
         VStack(spacing: 8) {
             // Committing is a shortcut you can change, so it isn't the box's.
-            TextBox(
-                text: $session.message, isFocused: $session.isWritingMessage, focusToken: session.messageFocus,
-                startsFocused: session.awaitsMessage, minimum: session.isWritingMessage ? 76 : 19
-            )
-            .overlay(alignment: .topLeading) {
-                if session.message.isEmpty {
-                    HStack {
-                        Text("Message")
-                        Spacer()
-                        if !session.isWritingMessage { Text(session.settings.key(for: .message)).font(type.ui(12, .medium)) }
+            VStack(alignment: .trailing, spacing: 4) {
+                TextBox(
+                    text: $session.message, isFocused: $session.isWritingMessage, focusToken: session.messageFocus,
+                    startsFocused: session.awaitsMessage, minimum: !session.isWritingMessage ? 19 : subject.warning == nil ? 76 : 58
+                )
+                .overlay(alignment: .topLeading) {
+                    if session.message.isEmpty {
+                        HStack {
+                            Text("Message")
+                            Spacer()
+                            if !session.isWritingMessage { Text(session.settings.key(for: .message)).font(type.ui(12, .medium)) }
+                        }
+                        .font(type.ui(13))
+                        .foregroundStyle(theme.faint)
+                        .allowsHitTesting(false)
                     }
-                    .font(type.ui(13))
-                    .foregroundStyle(theme.faint)
-                    .allowsHitTesting(false)
+                }
+                if subject.warning != nil {
+                    Text(subject.label)
+                        .font(type.ui(11, .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(subject.warning == .cutOff ? theme.tag(0).text : theme.tag(1).text)
+                        .frame(height: 14)
+                        .help(subject.explanation)
+                        .accessibilityLabel("\(subject.count) characters. \(subject.explanation)")
                 }
             }
-            .modifier(FieldFrame(isFocused: session.isWritingMessage))
+            .modifier(FieldFrame(isFocused: session.isWritingMessage, warning: edge))
             .modifier(Shake(times: CGFloat(session.messageShake)))
             .animation(reduceMotion ? nil : .linear(duration: 0.25), value: session.messageShake)
             FilledButton(title: label, isMain: true, hint: session.settings.key(for: .commit), height: 34, isWide: true) { session.commit() }
@@ -261,6 +272,16 @@ private struct CommitBox: View {
         .padding(10)
         .overlay(alignment: .top) { theme.line.frame(height: 1) }
         .animation(reduceMotion ? nil : .smooth(duration: AppConfig.Motion.quick), value: session.isWritingMessage)
+    }
+
+    private var subject: SubjectLength { SubjectLength(session.message) }
+
+    private var edge: Color? {
+        switch subject.warning {
+        case .cutOff: theme.alarm
+        case .long: theme.caution
+        case nil: nil
+        }
     }
 
     private var label: String {

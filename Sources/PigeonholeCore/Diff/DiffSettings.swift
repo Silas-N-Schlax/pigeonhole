@@ -17,6 +17,10 @@ public final class DiffSettings {
     public var isSplit: Bool { didSet { defaults.set(isSplit, forKey: Keys.isSplit) } }
     public var wraps: Bool { didSet { defaults.set(wraps, forKey: Keys.wraps) } }
     public private(set) var shortcuts: ShortcutMap { didSet { defaults.set(shortcuts.saved, forKey: Keys.shortcuts) } }
+    /// Who you ask for reviews in each repo. Nobody until you pick.
+    public private(set) var reviewers: [String: [ReviewerChoice]] {
+        didSet { defaults.set(try? JSONEncoder().encode(reviewers), forKey: Keys.reviewers) }
+    }
     /// Shows or hides every diff window, from any app.
     public var hotKey: HotKey {
         didSet {
@@ -30,6 +34,7 @@ public final class DiffSettings {
     private enum Keys {
         static let click = "diffClick", mergeMethod = "diffMergeMethod", showsWholeFile = "diffShowsWholeFile"
         static let isSplit = "diffIsSplit", wraps = "diffWraps", shortcuts = "diffShortcuts", hotKey = "diffHotKey"
+        static let reviewers = "diffReviewers"
     }
 
     init(_ defaults: UserDefaults) {
@@ -40,7 +45,15 @@ public final class DiffSettings {
         isSplit = defaults.bool(forKey: Keys.isSplit)
         wraps = defaults.bool(forKey: Keys.wraps)
         shortcuts = ShortcutMap(saved: defaults.dictionary(forKey: Keys.shortcuts) as? [String: String] ?? [:])
+        reviewers = defaults.data(forKey: Keys.reviewers)
+            .flatMap { try? JSONDecoder().decode([String: [ReviewerChoice]].self, from: $0) } ?? [:]
         hotKey = defaults.data(forKey: Keys.hotKey).flatMap { try? JSONDecoder().decode(HotKey.self, from: $0) } ?? .diffWindows
+    }
+
+    func toggle(_ choice: ReviewerChoice, in repo: String) {
+        var picks = reviewers[repo] ?? []
+        if let index = picks.firstIndex(where: { $0.id == choice.id }) { picks.remove(at: index) } else { picks.append(choice) }
+        reviewers[repo] = picks.isEmpty ? nil : picks
     }
 
     public func key(for command: DiffCommand) -> String { shortcuts.key(for: command).text }

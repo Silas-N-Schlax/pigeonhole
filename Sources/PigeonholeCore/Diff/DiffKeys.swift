@@ -2,10 +2,10 @@ import AppKit
 import Carbon.HIToolbox
 import PigeonholeDiff
 
-/// The ⌘K menu: what's typed, and which row is lit.
+/// The ⌘K menu, and the one that picks what to look at: what's typed, and which row is lit.
 struct GoToMenu {
     struct Row: Identifiable {
-        enum Action { case place(DiffTarget), file(ChangedFile), pathInHistory(Int), command(DiffCommand) }
+        enum Action { case scope(DiffScope), place(DiffTarget), file(ChangedFile), pathInHistory(Int), command(DiffCommand) }
 
         let id: String
         let title: String
@@ -14,6 +14,8 @@ struct GoToMenu {
         var isDirty = false
         var keys: String?
         let action: Action
+
+        var scope: DiffScope? { if case .scope(let scope) = action { scope } else { nil } }
     }
 
     var query = ""
@@ -35,10 +37,11 @@ extension DiffSession {
                 DiffCommand.allCases.filter { $0.group == group && matches($0.title) }.map { command($0, section: group.rawValue) }
             }
         }
+        if overlay == .scope { return scopeRows(matches) }
         let places = services.places().filter { $0.id != target.id && (words.isEmpty || matches("\($0.title) \($0.target.branch) \($0.target.repoLabel)")) }
             .map { GoToMenu.Row(id: "place " + $0.id, title: $0.title, detail: $0.target.repo, section: words.isEmpty ? nil : "Go to", isDirty: $0.changedFiles > 0, action: .place($0.target)) }
         guard !words.isEmpty else { return places }
-        let files: [GoToMenu.Row] = tab == .changes
+        let files: [GoToMenu.Row] = isUncommitted
             ? files.filter { matches($0.path) }.map {
                 GoToMenu.Row(id: "file " + $0.id, title: $0.name, detail: $0.side == .staged ? "staged" : $0.folder, section: "Files", action: .file($0))
             }
@@ -46,13 +49,37 @@ extension DiffSession {
                 GoToMenu.Row(id: "path " + $1.path, title: FilePath.name($1.path), detail: FilePath.folder($1.path), section: "Files", action: .pathInHistory($0))
             }
         let commands = DiffCommand.allCases.filter { $0 != .goTo && matches($0.title) }.map { command($0, section: "Do") }
-        return files + places + commands
+        return files + places + commitRows(history, matches, section: "Commits").prefix(Self.commitsInGoTo) + commands
+    }
+
+    private static let commitsInGoTo = 8
+
+    private func scopeRows(_ matches: (String) -> Bool) -> [GoToMenu.Row] {
+        var rows: [GoToMenu.Row] = []
+        if target.isEditable {
+            let count = status?.fileCount ?? 0
+            rows.append(GoToMenu.Row(id: "uncommitted", title: "Uncommitted", detail: count == 0 ? "Nothing" : plural(count, "file"), action: .scope(.uncommitted)))
+        }
+        let own = ownCommits
+        if !own.isEmpty {
+            rows.append(GoToMenu.Row(id: "everything", title: everythingTitle, detail: plural(max(own.count, details?.commitCount ?? 0), "commit"), action: .scope(.everything)))
+        }
+        let base = own.isEmpty ? "Commits" : "Before this, on \(baseRef.map(FilePath.name) ?? "the base branch")"
+        return rows.filter { matches($0.title) } + commitRows(own, matches, section: "Commits")
+            + commitRows(history.filter { !$0.isOwn }, matches, section: base)
+    }
+
+    private func commitRows(_ commits: [Commit], _ matches: (String) -> Bool, section: String) -> [GoToMenu.Row] {
+        commits.filter { matches("\($0.subject) \($0.author) \($0.shortID)") }.map {
+            GoToMenu.Row(id: "commit " + $0.id, title: $0.subject, detail: "\($0.author) · \(Age.short(from: $0.date, to: .now))", section: section, action: .scope(.commit($0.id)))
+        }
     }
 
     /// A place takes over this window, unless you ask for another.
     func run(_ row: GoToMenu.Row, inNewWindow: Bool = false) {
         overlay = nil
         switch row.action {
+        case .scope(let scope): look(at: scope)
         case .place(let target): if !inNewWindow, let onGoTo { onGoTo(target) } else { services.openWindow(target) }
         case .file(let file): select(file)
         case .pathInHistory(let index): jump(toFile: index)
@@ -82,14 +109,32 @@ extension DiffSession {
         if isEscape { return escape() }
         guard let key else { return false }
         let command = settings.shortcuts.command(for: key)
-        if overlay == .goTo || overlay == .shortcuts {
+        if [.scope, .goTo, .shortcuts].contains(overlay) {
             switch key.text {
             case "↓": moveMenu(by: 1)
             case "↑": moveMenu(by: -1)
             case "↩", "⌃↩":
                 if menuRows.indices.contains(menu.index) { run(menuRows[menu.index], inNewWindow: key.text == "⌃↩") }
             default:
+                // Until you type, the keys that pick work in here too.
+                if overlay == .scope, menu.query.isEmpty, let command, [.scopes, .changes, .history].contains(command) {
+                    overlay = nil
+                    if command != .scopes { look(at: command == .changes ? .uncommitted : .everything) }
+                    return true
+                }
                 guard let command, key.isStrong || (overlay == .shortcuts && command == .shortcuts && menu.query.isEmpty), command.opensOverlay else { return false }
+                perform(command)
+            }
+            return true
+        }
+        if overlay == .reviewers {
+            let rows = reviewerRows
+            switch key.text {
+            case "↓", "↑": if !rows.isEmpty { menu.index = (menu.index + (key.text == "↓" ? 1 : -1) + rows.count) % rows.count }
+            case "↩": if rows.indices.contains(menu.index) { toggle(rows[menu.index]) }
+            case "⌘↩": askReviewers()
+            default:
+                guard let command, key.isStrong, command.opensOverlay else { return false }
                 perform(command)
             }
             return true
@@ -138,5 +183,5 @@ extension DiffSession {
 }
 
 private extension DiffCommand {
-    var opensOverlay: Bool { [.goTo, .shortcuts, .stashes, .pullRequest].contains(self) }
+    var opensOverlay: Bool { [.scopes, .goTo, .shortcuts, .stashes, .pullRequest, .reviewers].contains(self) }
 }

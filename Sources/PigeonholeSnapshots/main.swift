@@ -219,9 +219,9 @@ func runDiffs() async throws {
     CodeStyle.editorFamilies = await SyntaxHighlighter.shared.fontFamilies
     let pr = board.mine.first { $0.branch == "event-menus" }!
 
-    func open(_ theme: Theme, ready: Bool = false) async -> (DiffSession, AppState) {
+    func open(_ theme: Theme, ready: Bool = false, draft: Bool = false) async -> (DiffSession, AppState) {
         let state = AppState(
-            connect: { SampleReview(isReady: ready) },
+            connect: { SampleReview(isReady: ready, isDraft: draft) },
             defaults: UserDefaults(suiteName: "pigeonhole-snapshots-\(UUID().uuidString)")!,
             tagStore: TagStore(directory: project.root), scanBranches: { _ in branches },
             scanCheckouts: { _ in [Checkout(directory: project.folder, owner: "northwind", repo: "web", branch: "event-menus", changedFiles: 4)] }
@@ -238,6 +238,11 @@ func runDiffs() async throws {
     dark.selectedFile = "work|app/models/menu.rb"
     await dark.settle()
     await snapshot(dark, darkState, to: "diff.png")
+    dark.message = "Show the menu for each event on its own page, with prices"
+    await snapshot(dark, darkState, to: "diff-long-message.png")
+    dark.message = "Show the menu for each event on its own page, with prices and what each guest picked"
+    await snapshot(dark, darkState, to: "diff-longer-message.png")
+    dark.message = ""
     dark.perform(.sideBySide)
     await snapshot(dark, darkState, to: "diff-side-by-side.png")
     dark.perform(.sideBySide)
@@ -246,13 +251,29 @@ func runDiffs() async throws {
     dark.perform(.sync)
     dark.perform(.history)
     await dark.settle()
-    await snapshot(dark, darkState, to: "diff-history.png")
+    dark.perform(.scopes)
+    await snapshot(dark, darkState, to: "diff-scope.png")
+    dark.perform(.scopes)
+    for _ in 0..<3 { dark.perform(.olderCommit) }
+    await dark.settle()
+    await snapshot(dark, darkState, to: "diff-commit.png")
+    dark.perform(.history)
+    await dark.settle()
     dark.perform(.pullRequest)
     await snapshot(dark, darkState, to: "diff-comments.png")
     dark.perform(.stashes)
     await snapshot(dark, darkState, to: "diff-stashes.png")
     dark.perform(.goTo)
     await snapshot(dark, darkState, to: "diff-go-to.png")
+
+    let (draft, draftState) = await open(.walnut, draft: true)
+    draft.selectedFile = "work|app/models/menu.rb"
+    await draft.settle()
+    await snapshot(draft, draftState, to: "diff-draft.png")
+    draft.perform(.reviewers)
+    await draft.loadReviewers()
+    for choice in draft.reviewerRows where ["web", "Priya"].contains(choice.id) { draft.toggle(choice) }
+    await snapshot(draft, draftState, to: "diff-reviewers.png")
 
     let (light, lightState) = await open(.mailroom, ready: true)
     light.selectedFile = "work|app/models/menu.rb"

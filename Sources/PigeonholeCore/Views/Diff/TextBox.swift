@@ -153,11 +153,12 @@ final class SubmittingTextView: NSTextView {
 struct FieldFrame: ViewModifier {
     @Environment(\.theme) private var theme
     let isFocused: Bool
+    var warning: Color?
 
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .card(radius: 9, highlighted: isFocused)
+            .card(radius: 9, highlighted: isFocused, warning: warning)
     }
 }

@@ -254,6 +254,8 @@ struct CardBackground: ViewModifier {
     var radius: CGFloat = AppConfig.Radius.card
     var highlighted = false
     var fill: Color?
+    /// Takes over the border, focused or not.
+    var warning: Color?
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -264,19 +266,20 @@ struct CardBackground: ViewModifier {
                     .shadow(color: theme.lift, radius: 1, y: 1)
                     .shadow(color: theme.lift, radius: 4, y: 2)
             )
-            .overlay(shape.strokeBorder(highlighted ? theme.accent : theme.ring, lineWidth: highlighted ? 1.25 : 1))
+            .overlay(shape.strokeBorder(warning ?? (highlighted ? theme.accent : theme.ring), lineWidth: warning != nil ? 1.5 : highlighted ? 1.25 : 1))
             .background(
                 RoundedRectangle(cornerRadius: radius + halo, style: .continuous)
-                    .fill(highlighted ? theme.focusHalo : .clear)
+                    .fill(highlighted ? warning?.opacity(0.24) ?? theme.focusHalo : .clear)
                     .padding(-halo)
             )
             .animation(.easeOut(duration: AppConfig.Motion.quick), value: highlighted)
+            .animation(.easeOut(duration: AppConfig.Motion.quick), value: warning)
     }
 }
 
 extension View {
-    func card(radius: CGFloat = AppConfig.Radius.card, highlighted: Bool = false, fill: Color? = nil) -> some View {
-        modifier(CardBackground(radius: radius, highlighted: highlighted, fill: fill))
+    func card(radius: CGFloat = AppConfig.Radius.card, highlighted: Bool = false, fill: Color? = nil, warning: Color? = nil) -> some View {
+        modifier(CardBackground(radius: radius, highlighted: highlighted, fill: fill, warning: warning))
     }
 }
 

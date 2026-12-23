@@ -8,18 +8,18 @@ extension Queries {
         squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerPermission
         pullRequest(number: $number) {
           id number title body url state isDraft createdAt headRefOid baseRefName headRefName
-          mergeable mergeStateStatus reviewDecision
+          mergeable mergeStateStatus reviewDecision viewerCanUpdate
           author { ...who }
           reviewRequests(first: 20) { nodes { requestedReviewer { 
             ... on User { ...who } ... on Bot { ...who } ... on Mannequin { ...who }
-            ... on Team { login: name teamAvatar: avatarUrl(size: 80) }
+            ... on Team { id login: name teamAvatar: avatarUrl(size: 80) }
           } } }
           latestOpinionatedReviews(first: 20) { nodes { state author { ...who } } }
           comments(last: 100) { nodes { id body createdAt author { ...who } } }
           reviews(last: 100) { nodes { id body state createdAt author { ...who } } }
           reviewThreads(first: 100) { ...threads }
           commits(last: 100) { totalCount nodes { commit {
-            oid abbreviatedOid messageHeadline committedDate
+            oid abbreviatedOid messageHeadline messageBody committedDate
             author { name user { login avatarUrl(size: 80) } }
             statusCheckRollup { state }
           } } }
@@ -37,7 +37,7 @@ extension Queries {
     """
 
     private static let fragments = """
-    fragment who on Actor { login avatarUrl(size: 80) }
+    fragment who on Actor { login avatarUrl(size: 80) ... on Node { id } }
     fragment threads on PullRequestReviewThreadConnection {
       pageInfo { hasNextPage endCursor }
       nodes {
@@ -59,6 +59,33 @@ extension Queries {
 
     static let resolve = """
     mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { clientMutationId } }
+    """
+
+    /// Teams only exist in an org, and only the ones you can see come back.
+    static let reviewers = """
+    query($owner: String!, $repo: String!, $people: String, $teams: String) {
+      repository(owner: $owner, name: $repo) {
+        assignableUsers(first: 100, after: $people) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id login name avatarUrl(size: 80) }
+        }
+        owner { ... on Organization { teams(first: 100, after: $teams) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id login: name teamAvatar: avatarUrl(size: 80) }
+        } } }
+      }
+    }
+    """
+
+    /// `union` adds to who's been asked already, instead of replacing them.
+    static let askReviewers = """
+    mutation($id: ID!, $users: [ID!], $teams: [ID!]) {
+      requestReviews(input: {pullRequestId: $id, userIds: $users, teamIds: $teams, union: true}) { clientMutationId }
+    }
+    """
+
+    static let markReady = """
+    mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { clientMutationId } }
     """
 
     /// The head commit goes along, so a push you haven't seen yet stops the
@@ -110,8 +137,34 @@ extension GitHubAPI {
         try await change(Queries.merge, variables)
     }
 
+    public func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice] {
+        var (people, teams): ([ReviewerChoice], [ReviewerChoice]) = ([], [])
+        var variables = ["owner": owner, "repo": repo]
+        for _ in 0..<AppConfig.Search.maxReviewerPages {
+            let reply = try await send(Queries.reviewers, variables: variables)
+            guard let page = try GraphQL.decode(ReviewersData.self, from: reply).repository else {
+                throw GitHubError.graphQL(Self.refusal(in: reply) ?? "GitHub couldn’t find that repo")
+            }
+            people += page.assignableUsers.choices(areTeams: false)
+            teams += page.owner?.teams?.choices(areTeams: true) ?? []
+            // Whichever list is done sits at its end while the other goes on.
+            variables["people"] = page.assignableUsers.pageInfo.endCursor ?? variables["people"]
+            variables["teams"] = page.owner?.teams?.pageInfo.endCursor ?? variables["teams"]
+            guard page.assignableUsers.pageInfo.hasNextPage || page.owner?.teams?.pageInfo.hasNextPage == true else { break }
+        }
+        return teams + people
+    }
+
+    public func ask(_ reviewers: [ReviewerChoice], toReview pullRequest: String) async throws {
+        try await change(Queries.askReviewers, [
+            "id": pullRequest, "users": reviewers.filter { !$0.isTeam }.map(\.id), "teams": reviewers.filter(\.isTeam).map(\.id),
+        ])
+    }
+
+    public func markReady(_ pullRequest: String) async throws { try await change(Queries.markReady, ["id": pullRequest]) }
+
     /// Unlike a read, half an answer here means it didn't happen.
-    private func change(_ query: String, _ variables: [String: String]) async throws {
+    private func change(_ query: String, _ variables: [String: Any]) async throws {
         let data = try await send(query, variables: variables)
         if let message = Self.refusal(in: data) { throw GitHubError.graphQL(message) }
     }
@@ -133,6 +186,7 @@ extension GitHubAPI {
 
 struct DetailsData: Decodable {
     struct Who: Decodable {
+        let id: String?
         let login: String?
         let avatarUrl: URL?
         let teamAvatar: URL?
@@ -199,6 +253,7 @@ struct DetailsData: Decodable {
             let oid: String
             let abbreviatedOid: String
             let messageHeadline: String
+            let messageBody: String?
             let committedDate: Date
             let author: Author?
             let statusCheckRollup: PRNode.CommitNode.Commit.Rollup?
@@ -227,6 +282,7 @@ struct DetailsData: Decodable {
         let mergeable: String
         let mergeStateStatus: String
         let reviewDecision: String?
+        let viewerCanUpdate: Bool?
         let author: Who?
         let reviewRequests: Nodes<Request>
         let latestOpinionatedReviews: Nodes<Review>
@@ -251,14 +307,14 @@ struct DetailsData: Decodable {
     var details: PullRequestDetails? {
         guard let repository, let node = repository.pullRequest else { return nil }
         let commits = node.commits.nodes.compactMap(\.value?.commit)
-        let asked = node.reviewRequests.items.compactMap(\.requestedReviewer).filter { $0.login != nil }.map(\.person)
+        let asked = node.reviewRequests.items.compactMap(\.requestedReviewer).filter { $0.login != nil }
         let reviewed = node.latestOpinionatedReviews.items.compactMap { review -> Reviewer? in
             let person = review.author?.person ?? .ghost
             // Asked again since, so the old verdict no longer stands.
-            guard !asked.contains(person) else { return nil }
+            guard !asked.contains(where: { $0.person == person }) else { return nil }
             switch review.state {
-            case "APPROVED": return Reviewer(person: person, verdict: .approved)
-            case "CHANGES_REQUESTED": return Reviewer(person: person, verdict: .changesRequested)
+            case "APPROVED": return Reviewer(person: person, verdict: .approved, id: review.author?.id)
+            case "CHANGES_REQUESTED": return Reviewer(person: person, verdict: .changesRequested, id: review.author?.id)
             default: return nil
             }
         }
@@ -279,18 +335,51 @@ struct DetailsData: Decodable {
             mergeable: PullRequestDetails.Mergeable(rawValue: node.mergeable) ?? .unknown, mergeState: node.mergeStateStatus,
             reviewDecision: node.reviewDecision.flatMap(ReviewDecision.init(rawValue:)),
             checks: CheckState(rollup: commits.last?.statusCheckRollup?.state),
-            reviewers: reviewed + asked.map { Reviewer(person: $0, verdict: .waiting) },
+            reviewers: reviewed + asked.map { Reviewer(person: $0.person, verdict: .waiting, id: $0.id) },
             threads: threads,
             commits: commits.reversed().map {
-                Commit(id: $0.oid, shortID: $0.abbreviatedOid, subject: $0.messageHeadline, author: $0.author?.user?.login ?? $0.author?.name ?? "ghost",
+                Commit(id: $0.oid, shortID: $0.abbreviatedOid, subject: $0.messageHeadline, body: $0.messageBody ?? "",
+                       author: $0.author?.user?.login ?? $0.author?.name ?? "ghost",
                        email: "", date: $0.committedDate, isPushed: true, isOwn: true)
             },
             commitCount: node.commits.totalCount,
             commitAuthors: Dictionary(commits.compactMap { commit in commit.author?.user.map { (commit.oid, $0.person) } }, uniquingKeysWith: { $1 }),
             methods: methods,
-            canMerge: ["ADMIN", "MAINTAIN", "WRITE"].contains(repository.viewerPermission ?? "")
+            canMerge: ["ADMIN", "MAINTAIN", "WRITE"].contains(repository.viewerPermission ?? ""),
+            canUpdate: node.viewerCanUpdate ?? false,
+            canAskReviewers: ["ADMIN", "MAINTAIN", "WRITE", "TRIAGE"].contains(repository.viewerPermission ?? "")
         )
     }
+}
+
+struct ReviewersData: Decodable {
+    struct Entry: Decodable {
+        let id: String
+        let login: String
+        let name: String?
+        let avatarUrl: URL?
+        let teamAvatar: URL?
+    }
+
+    struct Page: Decodable {
+        let pageInfo: RepoPage.PageInfo
+        let nodes: [Lossy<Entry>]
+
+        func choices(areTeams: Bool) -> [ReviewerChoice] {
+            nodes.compactMap(\.value).map {
+                ReviewerChoice(id: $0.id, name: $0.login, detail: areTeams ? "Team" : $0.name ?? "", isTeam: areTeams, avatar: $0.avatarUrl ?? $0.teamAvatar)
+            }
+        }
+    }
+
+    struct Owner: Decodable { let teams: Page? }
+
+    struct Repository: Decodable {
+        let assignableUsers: Page
+        let owner: Owner?
+    }
+
+    let repository: Repository?
 }
 
 struct MoreThreads: Decodable {

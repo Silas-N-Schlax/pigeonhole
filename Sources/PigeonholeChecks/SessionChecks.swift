@@ -30,6 +30,13 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     func reply(to thread: String, body: String) async throws { try note("reply \(thread) \(body)") }
     func comment(on pullRequest: String, body: String) async throws { try note("comment \(body)") }
     func resolve(thread: String) async throws { try note("resolve \(thread)") }
+    func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice] {
+        [ReviewerChoice(id: "T1", name: "Team", isTeam: true), ReviewerChoice(id: "U1", name: "sam"), ReviewerChoice(id: "U2", name: "luke"), ReviewerChoice(id: "U3", name: "dana")]
+    }
+    func ask(_ reviewers: [ReviewerChoice], toReview pullRequest: String) async throws {
+        try note("ask \(reviewers.map(\.id).joined(separator: ",")) on \(pullRequest)")
+    }
+    func markReady(_ pullRequest: String) async throws { try note("ready \(pullRequest)") }
     func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws {
         try note("merge \(method.rawValue) \(title ?? "-") \(pullRequest.headCommit)")
     }
@@ -192,23 +199,21 @@ func sessionChecks() async {
         try scratch.commit("Bee")
         let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .checkout(scratch.url)))
         await window.settle()
-        window.perform(.history)
-        await window.settle()
-        expect(window.pick == .everything && window.pane.files.map(\.path) == ["a.txt", "b.txt"], "\(window.pane.files.map(\.path))")
-        window.select(.commit(window.ownCommits[1].id))
+        expect(window.scope == .everything && window.pane.files.map(\.path) == ["a.txt", "b.txt"], "\(window.pane.files.map(\.path))")
+        window.look(at: .commit(window.ownCommits[1].id))
         await window.settle()
         expect(window.pane.files.map(\.path) == ["a.txt"], "one commit's files")
         expect(!window.isOnDefaultBranch, "a branch isn't main")
         window.stop()
         let reader = session(DiffTarget(owner: "acme", repo: "web", branch: "main", source: .branch(in: scratch.url)))
         await reader.settle()
-        expect(reader.tab == .history && reader.history.count == 1, "another branch reads without checking it out")
+        expect(!reader.isUncommitted && reader.history.count == 1, "another branch reads without checking it out")
         reader.perform(.commit)
         reader.perform(.stageAll)
         reader.perform(.changes)
         await reader.settle()
         let current = try scratch.sh("branch", "--show-current")
-        expect(reader.tab == .history && current == "menus\n", "and can't be changed")
+        expect(!reader.isUncommitted && current == "menus\n", "and can't be changed")
     }
 
     await check("a PR that isn't on this Mac reads from GitHub, replies, resolves and merges") {
@@ -342,7 +347,7 @@ func sessionChecks() async {
         window.overlay = nil
         await window.settle()
         window.perform(.history)
-        expect(press("⌘L") && window.tab == .changes && window.awaitsMessage, "the box takes the cursor once it's back")
+        expect(press("⌘L") && window.isUncommitted && window.awaitsMessage, "the box takes the cursor once it's back")
         window.isWritingMessage = true
         expect(!window.awaitsMessage, "once")
         window.isWritingMessage = false
@@ -669,6 +674,161 @@ func sessionChecks() async {
         expect(try await scratch.repo.status().fileCount == 0 && services.drafts.texts.values.isEmpty, "the commit still landed, with no draft left")
         window.enqueue { throw GitFailure("Nope") }
         expect(await window.leave() == "main: Nope", "a failure is passed on")
+    }
+
+    await check("a long commit name warns but still commits") {
+        func letters(_ count: Int) -> String { String(repeating: "a", count: count) }
+        expect(SubjectLength("").warning == nil && SubjectLength(letters(50)).warning == nil, "50 is fine")
+        expect(SubjectLength(letters(51)).warning == .long && SubjectLength(letters(72)).warning == .long, "51 to 72 is long")
+        expect(SubjectLength(letters(73)).warning == .cutOff, "73 gets cut off")
+        expect(SubjectLength(letters(58)).label == "58/50" && SubjectLength(letters(80)).label == "80/72", "counts against the limit passed")
+        expect(SubjectLength("\n  Short  \n\n" + letters(90)).count == 5, "only the first line git keeps counts")
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.write("a.txt", "2\n")
+        let window = session(in: scratch)
+        await window.settle()
+        window.message = letters(90)
+        window.perform(.commit)
+        await window.settle()
+        expect(window.history.first?.subject == letters(90), "it still commits")
+    }
+
+    await check("one page for uncommitted work, the whole branch and each commit") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.sh("switch", "-q", "-c", "menus")
+        try scratch.write("a.txt", "2\n")
+        try scratch.write("b.txt", "b\n")
+        try scratch.commit("Two\n\nWhy it's two.\nAnd more.")
+        try scratch.write("b.txt", "bb\n")
+        try scratch.write("c.txt", "c\n")
+        try scratch.commit("Three")
+        let target = DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .checkout(scratch.url))
+        let clean = session(target)
+        await clean.settle()
+        expect(clean.scope == .everything, "with nothing to commit it opens on the branch")
+        clean.stop()
+        try scratch.write("b.txt", "bbb\n")
+        try scratch.write("a.txt", "3\n")
+        let window = session(target)
+        await window.settle()
+        expect(window.isUncommitted, "with work it opens on that")
+        @MainActor func paths() -> [String] { window.pane.files.map(\.path) }
+        @MainActor func reading() -> String? { window.pane.current.map { window.pane.files[$0.file].path } }
+        window.select(window.work.first { $0.path == "b.txt" }!)
+        window.perform(.history)
+        await window.settle()
+        expect(paths() == ["a.txt", "b.txt", "c.txt"] && reading() == "b.txt", "stays on the file: \(reading() ?? "-")")
+        expect(window.everythingTitle == "Entire branch", "no PR")
+        window.reached(file: 2)
+        expect(reading() == "c.txt", "scrolling moves the list along")
+        window.perform(.history)
+        await window.settle()
+        expect(window.isUncommitted, "the same key goes back to current")
+        for command in [DiffCommand.newerCommit, .olderCommit] {
+            window.look(at: .everything)
+            await window.settle()
+            window.perform(command)
+            await window.settle()
+            expect(window.pickedCommit?.subject == "Three", "either way in starts at the latest")
+        }
+        window.perform(.newerCommit)
+        expect(window.pickedCommit?.subject == "Three", "with nothing newer")
+        expect(window.position(of: window.pickedCommit!)! == (2, 2) && paths() == ["b.txt", "c.txt"], "2 of 2")
+        window.perform(.olderCommit)
+        await window.settle()
+        expect(window.pickedCommit?.subject == "Two" && window.pickedCommit?.body == "Why it's two.\nAnd more.", "the whole message: \(window.pickedCommit?.body ?? "-")")
+        window.perform(.newerCommit)
+        await window.settle()
+        window.perform(.changes)
+        await window.settle()
+        expect(window.isUncommitted && window.file?.path == "b.txt", "on the same file")
+        for subject in ["Three", "Two", "Start", "Start"] {
+            window.perform(.olderCommit)
+            await window.settle()
+            expect(window.pickedCommit?.subject == subject, "back to \(subject)")
+        }
+
+        _ = window.handle(KeyCombo("3"))
+        expect(window.menuRows.map(\.title) == ["Uncommitted", "Entire branch", "Three", "Two", "Start"], "\(window.menuRows.map(\.title))")
+        expect(window.menu.index == 4, "opens on what's showing")
+        expect(window.handle(KeyCombo("3"), isTyping: true) && window.overlay == nil, "the same key closes it")
+        window.perform(.scopes)
+        window.menu.query = "tw"
+        expect(!window.handle(KeyCombo("2"), isTyping: true), "typing a number searches")
+        window.menu.index = 0
+        expect(window.handle(KeyCombo("↩"), isTyping: true) && window.pickedCommit?.subject == "Two", "finds a commit")
+        window.perform(.scopes)
+        expect(window.handle(KeyCombo("1"), isTyping: true) && window.isUncommitted && window.overlay == nil, "1 picks from inside it")
+        window.look(at: .everything)
+        window.perform(.scopes)
+        expect(window.handle(KeyCombo("2"), isTyping: true) && window.scope == .everything, "2 picks in there, and never flips")
+        window.perform(.goTo)
+        window.menu.query = "three"
+        expect(window.menuRows.map(\.title) == ["Three"], "⌘K finds commits too")
+        window.overlay = nil
+        window.look(at: .commit(window.ownCommits[0].id))
+        await window.settle()
+        window.perform(.reset)
+        await window.settle()
+        expect(window.scope == .everything, "a commit that's gone falls back to the branch")
+        window.stop()
+    }
+
+    await check("reviewers are kept per repo, and only an open PR shows its buttons") {
+        let github = DiffGitHub()
+        github.details = details(draft: true)
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub), github: github, pr: pullRequest())
+        expect(!window.canAskReviewers && !window.canMarkReady, "nothing before the PR is here")
+        await window.loadDetails()
+        expect(window.canAskReviewers && window.canMarkReady, "a draft shows both")
+        expect(window.pickedReviewers.isEmpty && window.reviewersToAsk.isEmpty, "nobody by default")
+        window.askReviewers()
+        _ = window.handle(KeyCombo("⌘R"))
+        await window.loadReviewers()
+        expect(github.sent.isEmpty && window.overlay == .reviewers, "opening it asks nobody")
+        expect(window.reviewerRows.map(\.name) == ["Team", "luke", "dana"], "teams first, never the author: \(window.reviewerRows.map(\.name))")
+        _ = window.handle(KeyCombo("↩"), isTyping: true)
+        window.menu.query = "LUK"
+        _ = window.handle(KeyCombo("↩"), isTyping: true)
+        window.menu.query = ""
+        expect(window.pickedReviewers.map(\.id) == ["T1", "U2"] && window.reviewerRows.map(\.name) == ["Team", "luke", "dana"], "ticked, and the list holds still")
+        github.details = PullRequestDetails(
+            id: "PR7", number: 7, title: "Event menus", body: "", url: github.details!.url, createdAt: base, author: Person(login: "sam"), base: "main", head: "menus",
+            headCommit: "abc", reviewers: [Reviewer(person: Person(login: "Team"), verdict: .waiting, id: "T1"), Reviewer(person: Person(login: "luke"), verdict: .approved, id: "U2")]
+        )
+        _ = window.handle(KeyCombo("⌘↩"), isTyping: true)
+        _ = window.handle(KeyCombo("⌘↩"), isTyping: true)
+        try await Task.sleep(for: .milliseconds(200))
+        expect(github.sent == ["ask T1,U2 on PR7"] && window.overlay == nil, "\(github.sent)")
+        expect(window.reviewersToAsk.isEmpty && window.canAskReviewers && !window.canMarkReady, "nobody twice, and no draft button once it's ready")
+        window.settings.toggle(ReviewerChoice(id: "U9", name: "luke"), in: "sam/switchboard")
+        expect(window.pickedReviewers.count == 2, "another repo has its own")
+        github.details = details(state: .merged)
+        await window.loadDetails()
+        window.perform(.reviewers)
+        expect(!window.canAskReviewers && window.overlay == nil, "gone once it's merged")
+
+        github.details = details(draft: true)
+        await window.loadDetails()
+        github.refuses = true
+        window.markReady()
+        try await Task.sleep(for: .milliseconds(100))
+        expect(window.canMarkReady && window.toast?.isError == true, "still a draft if GitHub says no")
+        github.refuses = false
+        window.markReady()
+        window.markReady()
+        try await Task.sleep(for: .milliseconds(100))
+        expect(github.sent == ["ask T1,U2 on PR7", "ready PR7"] && !window.canMarkReady, "ready, and a double press sends it once: \(github.sent)")
+
+        let defaults = UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!
+        DiffSettings(defaults).toggle(ReviewerChoice(id: "U2", name: "luke"), in: "sam/switchboard")
+        expect(DiffSettings(defaults).reviewers["sam/switchboard"]?.map(\.name) == ["luke"], "kept between launches")
     }
 
     await check("comments: a failed diff says so, and pins follow their line") {

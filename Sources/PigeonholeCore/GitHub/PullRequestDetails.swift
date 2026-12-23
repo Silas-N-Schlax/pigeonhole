@@ -80,13 +80,35 @@ public struct CommentThread: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Someone, or a team, you can ask for a review.
+public struct ReviewerChoice: Codable, Hashable, Identifiable, Sendable {
+    /// GitHub's own id, which is what asking takes.
+    public let id: String
+    public let name: String
+    public let detail: String
+    public let isTeam: Bool
+    public let avatar: URL?
+
+    public init(id: String, name: String, detail: String = "", isTeam: Bool = false, avatar: URL? = nil) {
+        self.id = id
+        self.name = name
+        self.detail = detail
+        self.isTeam = isTeam
+        self.avatar = avatar
+    }
+
+    var person: Person { Person(login: name, avatar: avatar) }
+}
+
 public struct Reviewer: Hashable, Sendable {
     public enum Verdict: Sendable { case approved, changesRequested, waiting }
 
     public let person: Person
     public let verdict: Verdict
+    public let id: String?
 
-    public init(person: Person, verdict: Verdict) {
+    public init(person: Person, verdict: Verdict, id: String? = nil) {
+        self.id = id
         self.person = person
         self.verdict = verdict
     }
@@ -103,7 +125,7 @@ public struct PullRequestDetails: Equatable, Sendable {
     public let body: String
     public let url: URL
     public var state: State
-    public let isDraft: Bool
+    public var isDraft: Bool
     public let createdAt: Date
     public let author: Person
     public let base: String
@@ -122,13 +144,17 @@ public struct PullRequestDetails: Equatable, Sendable {
     public let commitAuthors: [String: Person]
     public let methods: [MergeMethod]
     public let canMerge: Bool
+    /// Whether you may take it out of draft.
+    public let canUpdate: Bool
+    public let canAskReviewers: Bool
 
     public init(
         id: String, number: Int, title: String, body: String, url: URL, state: State = .open, isDraft: Bool = false,
         createdAt: Date, author: Person, base: String, head: String, headCommit: String,
         mergeable: Mergeable = .yes, mergeState: String = "CLEAN", reviewDecision: ReviewDecision? = nil,
         checks: CheckState = .passing, reviewers: [Reviewer] = [], threads: [CommentThread] = [], commits: [Commit] = [],
-        commitCount: Int? = nil, commitAuthors: [String: Person] = [:], methods: [MergeMethod] = MergeMethod.allCases, canMerge: Bool = true
+        commitCount: Int? = nil, commitAuthors: [String: Person] = [:], methods: [MergeMethod] = MergeMethod.allCases, canMerge: Bool = true,
+        canUpdate: Bool = true, canAskReviewers: Bool = true
     ) {
         self.id = id
         self.number = number
@@ -153,6 +179,8 @@ public struct PullRequestDetails: Equatable, Sendable {
         self.commitAuthors = commitAuthors
         self.methods = methods
         self.canMerge = canMerge
+        self.canUpdate = canUpdate
+        self.canAskReviewers = canAskReviewers
     }
 
     public var openThreads: [CommentThread] { threads.filter { !$0.isResolved } }

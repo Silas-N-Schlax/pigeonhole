@@ -10,10 +10,10 @@ extension DiffSession {
         case .previousFile: moveFile(by: -1)
         case .nextChange: moveChange(by: 1)
         case .previousChange: moveChange(by: -1)
-        case .stageFile: if tab == .changes, let file { toggle(file) }
+        case .stageFile: if isUncommitted, let file { toggle(file) }
         case .stageChange: if let current = pane.current { toggle(current) }
         case .stageAll: stageAll()
-        case .discardFile: if tab == .changes, let file, file.side == .work { discard([file]) }
+        case .discardFile: if isUncommitted, let file, file.side == .work { discard([file]) }
         case .undoChange: if let current = pane.current { discard(current) }
         case .openInEditor: openInEditor()
         case .undoLast: undoLast()
@@ -26,9 +26,13 @@ extension DiffSession {
         case .pull: pull()
         case .stashes: if target.isEditable { toggle(.stashes) }
         case .pullRequest: if pullRequest != nil { toggle(.pullRequest) }
+        case .reviewers: if canAskReviewers { toggle(.reviewers) }
         case .goTo: toggle(.goTo)
-        case .changes: show(.changes)
-        case .history: show(.history)
+        case .scopes: toggle(.scope)
+        case .changes: look(at: .uncommitted)
+        case .history: toggleEverything()
+        case .olderCommit: step(newer: false)
+        case .newerCommit: step(newer: true)
         case .wholeFile:
             settings.showsWholeFile.toggle()
             pane.layout.opened = []
@@ -51,20 +55,18 @@ extension DiffSession {
         menu = GoToMenu()
         (isMergeMenuOpen, isConfirmingMerge) = (false, false)
         if self.overlay == .pullRequest { Task { await loadDetails() } }
+        if self.overlay == .reviewers {
+            leadingReviewers = Set(pickedReviewers.map(\.id))
+            Task { await loadReviewers() }
+        }
         if self.overlay == .stashes { select(stashes.first) }
-    }
-
-    func show(_ tab: DiffTab) {
-        guard tab != self.tab, tab == .history || target.isEditable else { return }
-        self.tab = tab
-        pane.current = nil
-        showPane()
+        if self.overlay == .scope { menu.index = menuRows.firstIndex { $0.scope == scope } ?? 0 }
     }
 
     // MARK: - Moving
 
     private func moveFile(by step: Int) {
-        if tab == .history {
+        if !isUncommitted {
             guard !pane.files.isEmpty else { return }
             let index = max(0, min(pane.files.count - 1, (pane.current?.file ?? 0) + step))
             jump(toFile: index)
@@ -79,6 +81,12 @@ extension DiffSession {
     func jump(toFile index: Int) {
         pane.current = pane.changes.first { $0.file == index } ?? ChangeRef(file: index, change: 0)
         pane.show(.file(index))
+    }
+
+    /// You scrolled into another file, so the list and the arrows follow.
+    func reached(file index: Int) {
+        guard !isUncommitted, pane.current?.file != index, pane.files.indices.contains(index) else { return }
+        pane.current = pane.changes.first { $0.file == index } ?? ChangeRef(file: index, change: 0)
     }
 
     /// Goes round inside the file, and never on to the next one.
@@ -113,7 +121,7 @@ extension DiffSession {
     /// The change and the file it's in, as shown. Git refuses the patch if
     /// the file has moved on since.
     private func resolve(_ ref: ChangeRef) -> (file: ChangedFile, diff: FileDiff, change: Change)? {
-        guard tab == .changes, target.isEditable, let file, let diff = pane.files.first, diff.path == file.path,
+        guard isUncommitted, target.isEditable, let file, let diff = pane.files.first, diff.path == file.path,
               let change = diff.changes.first(where: { $0.id == ref.change }) else { return nil }
         return (file, diff, change)
     }
@@ -163,15 +171,15 @@ extension DiffSession {
 
     func focusMessage() {
         guard target.isEditable else { return }
-        guard tab == .changes else {
+        guard isUncommitted else {
             awaitsMessage = canCommit
-            return show(.changes)
+            return look(at: .uncommitted)
         }
         messageFocus += 1
     }
 
     func commit() {
-        guard let repository, target.isEditable, tab == .changes, !isBusy else { return }
+        guard let repository, target.isEditable, isUncommitted, !isBusy else { return }
         guard canCommit else { return show(GitFailure("Nothing to commit")) }
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
@@ -316,7 +324,7 @@ extension DiffSession {
         enqueue { [weak self] in
             try await repository.unstash(stash, keep: keep)
             self?.overlay = nil
-            self?.tab = .changes
+            self?.look(at: .uncommitted)
             self?.show(keep ? "Applied “\(stash.name)”" : "Popped “\(stash.name)”")
         }
     }
@@ -387,8 +395,7 @@ extension DiffSession {
 
     func showInDiff(_ thread: CommentThread) {
         overlay = nil
-        tab = .history
-        pick = .everything
+        scope = .everything
         wantedPath = thread.path
         showPane()
     }
@@ -398,7 +405,10 @@ extension DiffSession {
     /// off, and the line's text is what finds it.
     func line(of thread: CommentThread) -> Int? {
         guard let path = thread.path, let line = thread.line, let file = pane.files.first(where: { $0.path == path }) else { return nil }
-        guard let snippet = thread.snippet, !snippet.isEmpty else { return details?.headCommit == history.first?.id ? line : nil }
+        guard let snippet = thread.snippet, !snippet.isEmpty else { 
+            let isTip = scope == .everything || pickedCommit?.id == history.first?.id
+            return isTip && details?.headCommit == history.first?.id ? line : nil
+        }
         let old = thread.isOnOldSide
         let found = file.segments.flatMap { segment -> [DiffLine] in
             switch segment {
@@ -414,7 +424,7 @@ extension DiffSession {
 
     func openInEditor(_ file: ChangedFile? = nil) {
         guard let repository else { return }
-        let path = file?.path ?? (tab == .changes ? self.file?.path : pane.current.map { pane.files[$0.file].path })
+        let path = file?.path ?? (isUncommitted ? self.file?.path : pane.current.map { pane.files[$0.file].path })
         guard let path else { return }
         let url = repository.directory.appendingPathComponent(path)
         guard FileManager.default.fileExists(atPath: url.path) else { return show(GitFailure("\(FilePath.name(path)) isn’t in this folder")) }

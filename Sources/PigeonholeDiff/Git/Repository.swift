@@ -4,6 +4,8 @@ public struct Commit: Identifiable, Equatable, Sendable {
     public let id: String
     public let shortID: String
     public let subject: String
+    /// The rest of the message, under the first line.
+    public let body: String
     public let author: String
     public let email: String
     public let date: Date
@@ -14,12 +16,13 @@ public struct Commit: Identifiable, Equatable, Sendable {
     public var isOwn: Bool
 
     public init(
-        id: String, shortID: String, subject: String, author: String, email: String,
+        id: String, shortID: String, subject: String, body: String = "", author: String, email: String,
         date: Date, parents: [String] = [], isPushed: Bool, isOwn: Bool
     ) {
         self.id = id
         self.shortID = shortID
         self.subject = subject
+        self.body = body
         self.author = author
         self.email = email
         self.date = date
@@ -167,14 +170,15 @@ public struct Repository: Sendable {
     }
 
     private func log(_ range: [String]) async throws -> [Commit] {
-        let format = "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ct%x1f%P%x1f%s%x1e"
+        let format = "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ct%x1f%P%x1f%s%x1f%b%x1e"
         return try await git.run(["log", "--no-show-signature", format] + range + ["--"]).text
             .split(separator: "\u{1e}").compactMap { record in
                 let fields = record.trimmingCharacters(in: .newlines)
                     .split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
-                guard fields.count >= 7 else { return nil }
+                guard fields.count >= 8 else { return nil }
                 return Commit(
-                    id: fields[0], shortID: fields[1], subject: fields[6], author: fields[2], email: fields[3],
+                    id: fields[0], shortID: fields[1], subject: fields[6],
+                    body: fields[7].trimmingCharacters(in: .whitespacesAndNewlines), author: fields[2], email: fields[3],
                     date: Date(timeIntervalSince1970: TimeInterval(fields[4]) ?? 0),
                     parents: fields[5].split(separator: " ").map(String.init), isPushed: false, isOwn: false
                 )

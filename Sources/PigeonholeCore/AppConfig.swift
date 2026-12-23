@@ -80,7 +80,8 @@ public enum AppConfig {
         public static let trafficLights: CGFloat = 80
         public static let sideWidth: CGFloat = 268
         public static let fileRowHeight: CGFloat = 30
-        public static let commitRowHeight: CGFloat = 46
+        public static let scopeMenuWidth: CGFloat = 400
+        public static let scopeButtonHeight: CGFloat = 32
         public static let codeSize: CGFloat = 13.5
         public static let codeLineHeight: CGFloat = 22
         public static let gutterWidth: CGFloat = 72
@@ -93,9 +94,15 @@ public enum AppConfig {
         public static let errorSeconds = 12.0
         public static let stashSize = CGSize(width: 920, height: 600)
         public static let pullRequestWidth: CGFloat = 660
+        public static let reviewersWidth: CGFloat = 330
+        public static let reviewersListHeight: CGFloat = 320
         public static let menuWidth: CGFloat = 500
         public static let menuListHeight: CGFloat = 424
         public static let avatar: CGFloat = 32
+        /// Git's usual advice for a commit's first line, and where GitHub
+        /// cuts it off.
+        public static let subjectAdvice = 50
+        public static let subjectCutoff = 72
     }
 
     public enum Refresh {
@@ -108,6 +115,8 @@ public enum AppConfig {
 
     public enum Search {
         public static let pageSize = 100
+        /// Pages of 100 people and teams to pick reviewers from.
+        public static let maxReviewerPages = 10
         public static let mine = "is:pr is:open author:@me archived:false sort:updated-desc"
         public static let reviews = "is:pr is:open review-requested:@me archived:false sort:updated-desc"
         /// Closed and merged PRs, so a branch that already had its PR

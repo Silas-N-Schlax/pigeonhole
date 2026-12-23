@@ -43,6 +43,8 @@ final class CodeScrollView: NSScrollView {
         horizontalScrollElasticity = .none
         contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(follow), name: NSView.boundsDidChangeNotification, object: contentView)
+        // Only your own scrolling. A jump already knows where it's going.
+        NotificationCenter.default.addObserver(self, selector: #selector(didScroll), name: NSScrollView.didLiveScrollNotification, object: self)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("Made in code") }
@@ -50,6 +52,10 @@ final class CodeScrollView: NSScrollView {
     override func tile() {
         super.tile()
         follow()
+    }
+
+    @objc private func didScroll() {
+        if let file = canvas.file(at: max(0, contentView.bounds.minY + 1)) { canvas.actions.reached(file) }
     }
 
     @objc private func follow() {

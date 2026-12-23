@@ -107,7 +107,8 @@ struct SheetScrim<Content: View>: View {
 
     var body: some View {
         ZStack(alignment: alignment) {
-            theme.scrim.ignoresSafeArea().contentShape(Rectangle()).onTapGesture(perform: close)
+            theme.scrim.ignoresSafeArea().allowsHitTesting(false)
+            ClickAway(action: close)
             content
                 .background(theme.window)
                 .clipShape(RoundedRectangle(cornerRadius: AppConfig.Radius.sheet, style: .continuous))
@@ -116,6 +117,16 @@ struct SheetScrim<Content: View>: View {
                 .padding([.horizontal, .bottom], 28)
                 .padding(.top, top)
         }
+    }
+}
+
+/// Everything behind an open menu, so a click there closes it. A button,
+/// since a tap gesture goes unheard over the scrolling panels.
+struct ClickAway: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Color.clear.contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Close menu")
     }
 }
 

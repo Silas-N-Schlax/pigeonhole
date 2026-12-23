@@ -36,6 +36,8 @@ struct CodeActions {
     var discard: (ChangeRef) -> Void = { _ in }
     var openFold: (String) -> Void = { _ in }
     var openThread: (String) -> Void = { _ in }
+    /// The file at the top, once you scroll to it yourself.
+    var reached: (Int) -> Void = { _ in }
 }
 
 /// Draws the rows in view, and only those, so a huge file scrolls like a
@@ -206,6 +208,8 @@ final class CodeCanvas: NSView {
         while last + 1 < content.rows.count, content.rows[last + 1].change == change { last += 1 }
         return tops[first]...tops[last + 1]
     }
+
+    func file(at y: CGFloat) -> Int? { row(at: y).map { content.rows[$0].file } }
 
     func top(ofFile index: Int) -> CGFloat? { content.rows.firstIndex { $0.file == index }.map { tops[$0] } }
 

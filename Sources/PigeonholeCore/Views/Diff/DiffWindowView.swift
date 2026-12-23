@@ -14,15 +14,20 @@ public struct DiffWindowView: View {
             DiffHeader(session: session)
             theme.line.frame(height: 1)
             HStack(spacing: 0) {
-                Group {
-                    if session.tab == .changes { ChangesPanel(session: session) } else { HistoryPanel(session: session) }
+                VStack(spacing: 0) {
+                    ScopeButton(session: session).padding([.horizontal, .top], 8)
+                    if session.isUncommitted { ChangesPanel(session: session) } else { FilesPanel(session: session) }
                 }
                 .frame(width: AppConfig.Diff.sideWidth)
                 theme.line.frame(width: 1)
                 DiffPane(session: session)
             }
+            .overlay(alignment: .topLeading) {
+                if session.overlay == .scope { ScopeMenu(session: session) }
+            }
             .overlay(alignment: .topTrailing) {
                 if session.isSyncOpen { SyncMenu(session: session) }
+                if session.overlay == .reviewers { ReviewersMenu(session: session) }
             }
         }
         .background(theme.window)
@@ -45,7 +50,7 @@ public struct DiffWindowView: View {
         case .goTo, .shortcuts: GoToView(session: session)
         case .stashes: StashSheet(session: session)
         case .pullRequest: PullRequestSheet(session: session)
-        case nil: EmptyView()
+        case .scope, .reviewers, nil: EmptyView()
         }
     }
 }
@@ -97,12 +102,6 @@ struct DiffHeader: View {
             }
             .padding(.leading, AppConfig.Diff.trafficLights - 14)
             .frame(maxWidth: .infinity)
-            HStack(spacing: 2) {
-                tab("Changes", .changes, count: session.status?.fileCount ?? 0)
-                    .disabled(!session.target.isEditable)
-                    .help(session.target.isEditable ? "What isn’t committed (\(session.settings.key(for: .changes)))" : "This branch isn’t checked out on this Mac, so it’s read only")
-                tab("History", .history, count: 0).help("Every commit (\(session.settings.key(for: .history)))")
-            }
             HStack(spacing: 4) {
                 Spacer(minLength: 0)
                 if session.isBusy { ProgressView().controlSize(.small).padding(.trailing, 6) }
@@ -118,6 +117,12 @@ struct DiffHeader: View {
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(theme.faint)
                     }
                 }
+                if session.canAskReviewers {
+                    QuietButton(help: "Add reviewers (\(session.settings.key(for: .reviewers)))", isOn: session.overlay == .reviewers, action: { session.perform(.reviewers) }) {
+                        Image(systemName: "person.badge.plus").font(.system(size: 12, weight: .medium))
+                        Text("Add reviewers")
+                    }
+                }
                 if session.pullRequest != nil {
                     QuietButton(help: "Comments and merge (\(session.settings.key(for: .pullRequest)))", isOn: session.overlay == .pullRequest, action: { session.perform(.pullRequest) }) {
                         Image(systemName: "bubble.left").font(.system(size: 12, weight: .medium))
@@ -125,6 +130,7 @@ struct DiffHeader: View {
                         Text(open > 0 ? "\(open)" : "PR").monospacedDigit()
                     }
                 }
+                if session.canMarkReady { ReadyButton(session: session, height: 28).padding(.leading, 6) }
             }
             .frame(maxWidth: .infinity)
         }
@@ -138,23 +144,6 @@ struct DiffHeader: View {
             Text("\(value)").monospacedDigit()
         }
     }
-
-    private func tab(_ title: String, _ tab: DiffTab, count: Int) -> some View {
-        let on = session.tab == tab
-        return Button { session.show(tab) } label: {
-            HStack(spacing: 5) {
-                Text(title).foregroundStyle(on ? theme.text : theme.faint)
-                if count > 0 { Text("\(count)").monospacedDigit().foregroundStyle(theme.faint) }
-            }
-            .font(type.ui(13, .medium))
-            .padding(.horizontal, 11)
-            .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: AppConfig.Radius.row, style: .continuous).fill(on ? theme.seg : .clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.pressable)
-        .accessibilityAddTraits(on ? .isSelected : [])
-    }
 }
 
 /// Pull and push, each listing exactly what would move.
@@ -165,7 +154,7 @@ private struct SyncMenu: View {
     var body: some View {
         let (incoming, outgoing) = (session.sync.incoming, session.sync.outgoing)
         ZStack(alignment: .topTrailing) {
-            Color.clear.contentShape(Rectangle()).onTapGesture { session.isSyncOpen = false }
+            ClickAway { session.isSyncOpen = false }
             DropPanel(width: 290) {
                 DropRow(symbol: "arrow.down", title: incoming.isEmpty ? "Nothing to pull" : "Pull \(plural(incoming.count, "commit"))",
                         lines: list(incoming), hint: session.settings.key(for: .pull)) { session.pull() }

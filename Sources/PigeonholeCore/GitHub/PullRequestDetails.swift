@@ -41,8 +41,10 @@ public struct Comment: Identifiable, Equatable, Sendable {
     public let author: Person
     public let body: String
     public let date: Date
+    var images: ImageLinks
 
-    public init(id: String, author: Person, body: String, date: Date) {
+    init(id: String, author: Person, body: String, date: Date, images: ImageLinks = ImageLinks()) {
+        self.images = images
         self.id = id
         self.author = author
         self.body = body
@@ -147,6 +149,9 @@ public struct PullRequestDetails: Equatable, Sendable {
     /// Whether you may take it out of draft.
     public let canUpdate: Bool
     public let canAskReviewers: Bool
+    public let additions: Int
+    public let deletions: Int
+    var images = ImageLinks()
 
     public init(
         id: String, number: Int, title: String, body: String, url: URL, state: State = .open, isDraft: Bool = false,
@@ -154,8 +159,10 @@ public struct PullRequestDetails: Equatable, Sendable {
         mergeable: Mergeable = .yes, mergeState: String = "CLEAN", reviewDecision: ReviewDecision? = nil,
         checks: CheckState = .passing, reviewers: [Reviewer] = [], threads: [CommentThread] = [], commits: [Commit] = [],
         commitCount: Int? = nil, commitAuthors: [String: Person] = [:], methods: [MergeMethod] = MergeMethod.allCases, canMerge: Bool = true,
-        canUpdate: Bool = true, canAskReviewers: Bool = true
+        canUpdate: Bool = true, canAskReviewers: Bool = true, additions: Int = 0, deletions: Int = 0
     ) {
+        self.additions = additions
+        self.deletions = deletions
         self.id = id
         self.number = number
         self.title = title

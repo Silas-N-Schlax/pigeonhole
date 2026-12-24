@@ -20,6 +20,14 @@ public protocol GitHubClient: Sendable {
     func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice]
     func ask(_ reviewers: [ReviewerChoice], toReview pullRequest: String) async throws
     func markReady(_ pullRequest: String) async throws
+
+    /// The stack a PR is in, or the PRs it could make one with.
+    func fetchStack(owner: String, repo: String, number: Int) async throws -> PullRequestStack?
+    /// Bottom first.
+    func makeStack(owner: String, repo: String, of numbers: [Int]) async throws
+    func add(_ numbers: [Int], toStack stack: Int, owner: String, repo: String) async throws
+    func unstack(_ stack: Int, owner: String, repo: String) async throws
+    func mergeStack(upTo layer: StackLayer, method: MergeMethod, owner: String, repo: String) async throws -> StackMergeOutcome
 }
 
 /// So a fake only has to answer what its check asks for.
@@ -34,6 +42,13 @@ public extension GitHubClient {
     func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice] { throw GitHubError.http(404) }
     func ask(_ reviewers: [ReviewerChoice], toReview pullRequest: String) async throws { throw GitHubError.http(404) }
     func markReady(_ pullRequest: String) async throws { throw GitHubError.http(404) }
+    func fetchStack(owner: String, repo: String, number: Int) async throws -> PullRequestStack? { nil }
+    func makeStack(owner: String, repo: String, of numbers: [Int]) async throws { throw GitHubError.http(404) }
+    func add(_ numbers: [Int], toStack stack: Int, owner: String, repo: String) async throws { throw GitHubError.http(404) }
+    func unstack(_ stack: Int, owner: String, repo: String) async throws { throw GitHubError.http(404) }
+    func mergeStack(upTo layer: StackLayer, method: MergeMethod, owner: String, repo: String) async throws -> StackMergeOutcome {
+        throw GitHubError.http(404)
+    }
 }
 
 public enum GitHubError: Error, Equatable {
@@ -165,13 +180,18 @@ public struct GitHubAPI: GitHubClient {
     }
 
     func load(_ request: URLRequest) async throws -> Data {
+        let (data, status) = try await answer(to: request)
+        guard (200..<300).contains(status) else { throw GitHubError.http(status) }
+        return data
+    }
+
+    func answer(to request: URLRequest) async throws -> (data: Data, status: Int) {
         var request = request
         request.setValue("bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("Pigeonhole", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 { throw GitHubError.unauthorized }
-        guard (200..<300).contains(status) else { throw GitHubError.http(status) }
-        return data
+        return (data, status)
     }
 }

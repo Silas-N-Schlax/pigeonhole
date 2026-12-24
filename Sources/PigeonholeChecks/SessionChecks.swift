@@ -8,6 +8,7 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     var refuses = false
     var answer: ((Int) async throws -> PullRequestDetails)?
     var diffFails = false
+    var stack: PullRequestStack?
 
     func fetchBoard() async throws -> Board { Board(viewer: "sam", mine: [], reviews: []) }
     func fetchRepos() async throws -> RepoCatalog { .empty }
@@ -37,9 +38,24 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
         try note("ask \(reviewers.map(\.id).joined(separator: ",")) on \(pullRequest)")
     }
     func markReady(_ pullRequest: String) async throws { try note("ready \(pullRequest)") }
+    func fetchStack(owner: String, repo: String, number: Int) async throws -> PullRequestStack? { stack }
+    func makeStack(owner: String, repo: String, of numbers: [Int]) async throws { try note("stack \(numbers)") }
+    func add(_ numbers: [Int], toStack stack: Int, owner: String, repo: String) async throws { try note("add \(numbers) to \(stack)") }
+    func unstack(_ stack: Int, owner: String, repo: String) async throws { try note("unstack \(stack)") }
+    func mergeStack(upTo layer: StackLayer, method: MergeMethod, owner: String, repo: String) async throws -> StackMergeOutcome {
+        try note("merge up to \(layer.number) at \(layer.headCommit)")
+        return .merged
+    }
     func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws {
         try note("merge \(method.rawValue) \(title ?? "-") \(pullRequest.headCommit)")
     }
+}
+
+private func layer(_ number: Int, head: String = "h", draft: Bool = false, state: PullRequestDetails.State = .open, mergeState: String = "CLEAN",
+                   decision: ReviewDecision? = nil, checks: CheckState = .passing, stacked: Bool = true) -> StackLayer {
+    StackLayer(id: "PR\(number)", number: number, title: "Layer \(number)", url: URL(string: "https://github.com/acme/web/pull/\(number)")!, author: "sam",
+               branch: "b\(number)", base: "b\(number - 1)", headCommit: head, state: state, isDraft: draft, mergeState: mergeState,
+               reviewDecision: decision, checks: checks, isStacked: stacked)
 }
 
 private func pullRequest(author: String = "sam", branch: String = "menus", fork: String? = nil, number: Int = 7) -> PullRequest {
@@ -376,8 +392,8 @@ func sessionChecks() async {
         expect(press(.code, "a\nb", NSRange(location: 0, length: 3)).0 == "```\na\nb\n```", "a block for two lines")
         let blocks = MarkdownBlock.parse("## Hi\n<!-- note -->\nOne\ntwo\n\n- [x] done\n  1. in\n> said\n> more\n```rb\nx = 1\n```\n---")
         expect(blocks == [
-            .heading("Hi"), .paragraph("One\ntwo"), .item("done", marker: "☑", depth: 0), .item("in", marker: "1.", depth: 1),
-            .quote("said\nmore"), .code("x = 1"), .rule,
+            .heading("Hi", level: 2), .paragraph("One\ntwo"), .item("done", marker: "☑", depth: 0), .item("in", marker: "1.", depth: 1),
+            .quote("said\nmore"), .code("x = 1", language: "rb"), .rule,
         ], "\(blocks)")
     }
 
@@ -659,7 +675,7 @@ func sessionChecks() async {
             target: DiffTarget(owner: "acme", repo: "web", branch: "main", source: .checkout(scratch.url)),
             settings: DiffSettings(UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!), services: services
         )
-        window.onGoTo = { here.append($0.branch) }
+        window.onGoTo = { target, _ in here.append(target.branch) }
         await window.settle()
         for key in ["↩", "⌃↩"] {
             window.perform(.goTo)
@@ -882,6 +898,110 @@ func sessionChecks() async {
         expect(Set(mains.compactMap { state.target(for: $0).folder?.path }) == ["/tmp/one", "/tmp/two"], "each opens its own")
         let folder = state.diffSession(for: DiffTarget(owner: "acme", repo: "web", branch: "main", source: .checkout(one), isDefaultBranch: true))
         expect(folder.pullRequest == nil, "their main's PR isn't about yours")
+    }
+
+    check("which PRs build on each other, and what holds one up") {
+        func link(_ number: Int, _ head: String, _ base: String) -> StackLink { StackLink(number: number, head: head, base: base) }
+        let row = [link(3, "c", "b"), link(1, "a", "main"), link(2, "b", "a"), link(9, "z", "main")]
+        expect(StackLink.chain(through: 2, in: row).map(\.number) == [1, 2, 3], "bottom first")
+        expect(StackLink.chain(through: 9, in: row).map(\.number) == [9], "on its own")
+        expect(StackLink.chain(through: 1, in: row + [link(4, "d", "b")]).map(\.number) == [1, 2], "stops where it forks")
+        expect(StackLink.chain(through: 1, in: [link(1, "a", "b"), link(2, "b", "a")]).count == 2, "a circle ends")
+        expect(layer(1, draft: true).blocker == "#1 is still a draft", "GitHub calls a draft clean")
+        expect(layer(1, mergeState: "BLOCKED", decision: .reviewRequired).standing == .unreviewed, "no review yet")
+        expect(layer(1, mergeState: "BLOCKED", decision: .approved, checks: .failing).standing == .failing, "CI")
+        expect(layer(1, mergeState: "UNSTABLE", checks: .failing).standing == .ready, "a check that isn't required")
+        expect(layer(1, state: .merged, mergeState: "UNKNOWN").blocker == nil, "merged is done")
+    }
+
+    await check("a stack: tie it, move in it, and merge as much as you like") {
+        let github = DiffGitHub()
+        (github.details, github.stack) = (details(), PullRequestStack(number: nil, base: "main", layers: [layer(6, stacked: false), layer(7, stacked: false)]))
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "b7", source: .gitHub), github: github, pr: pullRequest(branch: "b7"))
+        await window.settle()
+        await window.loadDetails()
+        await window.loadStack()
+        @MainActor func finish() async throws { while window.isBusy { try await Task.sleep(for: .milliseconds(5)) } }
+        expect(!window.isStacked && window.landing.isEmpty, "only a chain so far")
+        window.makeStack()
+        window.makeStack()
+        try await finish()
+        expect(github.sent == ["stack [6, 7]"], "made once: \(github.sent)")
+
+        github.stack = PullRequestStack(number: 3, base: "main", layers: [layer(5, state: .merged), layer(6), layer(7), layer(8, draft: true), layer(9, stacked: false)])
+        await window.loadStack()
+        expect(window.isStacked && window.stackPosition?.index == 3, "in it now")
+        expect(window.landing.map(\.number) == [6, 7] && window.landingBlocker == nil, "this one and what's under it")
+        window.makeStack()
+        try await finish()
+        expect(github.sent.last == "add [9] to 3", "adds only the new one")
+        github.sent = []
+
+        window.startStackMerge(upTo: 8)
+        expect(!window.isConfirmingMerge && window.landingBlocker == "#8 is still a draft", "a draft in the way stops it")
+        window.mergeUpTo = nil
+        window.mergeStack()
+        expect(!window.isBusy && github.sent.isEmpty, "nothing without a yes")
+        window.startStackMerge()
+        github.stack = PullRequestStack(number: 3, base: "main", layers: [layer(6, head: "unseen"), layer(7)])
+        window.mergeStack()
+        try await finish()
+        expect(github.sent.isEmpty && !window.isConfirmingMerge && window.toast != nil, "a push you haven't seen stops it")
+        window.startStackMerge()
+        window.mergeStack()
+        window.mergeStack()
+        try await finish()
+        expect(github.sent == ["merge up to 7 at h"], "once, at the commit you saw: \(github.sent)")
+        github.sent = []
+        window.startStackMerge(upTo: 6)
+        window.mergeStack()
+        try await finish()
+        expect(github.sent == ["merge up to 6 at unseen"], "or part of it: \(github.sent)")
+
+        var went: [String] = []
+        window.onGoTo = { target, stack in went.append("\(target.branch) \(stack?.number ?? 0)") }
+        window.overlay = .pullRequest
+        expect(window.handle(KeyCombo("["), isTyping: false) && went == ["b6 3"], "[ goes down: \(went)")
+        _ = window.handle(KeyCombo("]"), isTyping: false)
+        expect(went.count == 1, "nothing above the top")
+        expect(!window.handle(KeyCombo("["), isTyping: true) && went.count == 1, "just a letter while you type")
+        window.overlay = nil
+        window.perform(.goTo)
+        expect(window.menuRows.first?.section == "This stack", "⌘K has it first: \(window.menuRows.first?.title ?? "-")")
+        window.stop()
+    }
+
+    check("Markdown: tables, callouts, folds, HTML and pictures") {
+        func blocks(_ text: String) -> [MarkdownBlock] { MarkdownBlock.parse(text) }
+        expect(blocks("| A | B |\n|---|:-:|\n| `a|b` | c \\| d |\n| one |\n\nafter") == [.table([["A", "B"], ["`a|b`", "c | d"], ["one", ""]]), .paragraph("after")], "\(blocks("| A | B |\n|---|:-:|\n| `a|b` | c \\| d |\n| one |"))")
+        expect(blocks("a | b\nnot a table") == [.paragraph("a | b\nnot a table")], "a bar alone")
+        expect(blocks("> [!WARNING]\n> Look\n> - out") == [.callout(.warning, [.paragraph("Look"), .item("out", marker: "•", depth: 0)])], "callout")
+        expect(blocks("<details>\n<summary>More</summary>\n\n<details><summary>In</summary>x</details>\n</details>\nend")
+            == [.details("More", [.details("In", [.paragraph("x")])]), .paragraph("end")], "folds: \(blocks("<details>\n<summary>More</summary>\n\n<details><summary>In</summary>x</details>\n</details>\nend"))")
+        expect(blocks("- one\n  still\n\nnew") == [.item("one\nstill", marker: "•", depth: 0), .paragraph("new")], "an item over two lines")
+        expect(blocks("<p align=\"center\">\n<b>Hi</b><br>`<b>`\n</p>") == [.paragraph("**Hi**\n`<b>`")], "\(blocks("<p align=\"center\">\n<b>Hi</b><br>`<b>`\n</p>"))")
+        expect(blocks("<details>\nnever closed") == [.details("Details", [.paragraph("never closed")])], "one left open")
+        let picture = "https://github.com/user-attachments/assets/1"
+        expect(MarkdownPiece.split("a ![x](\(picture)) b `![no](y)`") == [.text("a"), .image(alt: "x", source: picture, link: nil), .text("b `![no](y)`")], "pictures")
+        let links = ImageLinks("![x](\(picture))", html: "<img class=\"emoji\" src=\"https://e\"><img alt=\"x\" src=\"https://private-user-images.githubusercontent.com/1?a=1&amp;b=2\">")
+        expect(links.url(for: picture)?.absoluteString == "https://private-user-images.githubusercontent.com/1?a=1&b=2", "the signed address")
+        expect(links.url(for: "https://tracker.example/x.png") == nil && links.url(for: "https://evilgithubusercontent.com/x") == nil, "never a stranger's server")
+        expect(TableLayout.fit([40, 500, 60], in: 300) == [40, 200, 60], "short columns keep their width")
+    }
+
+    check("what GitHub says about a stack, and why it says no") {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let json = #"""
+        {"repository":{"p5":{"id":"P","number":5,"title":"T","url":"https://github.com/a/b/pull/5","state":"OPEN","isDraft":true,"updatedAt":"2026-12-01T00:00:00Z",
+        "headRefName":"x","baseRefName":"main","headRefOid":"h","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":null,"author":null,
+        "reviewThreads":{"nodes":[{"isResolved":false}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]}}}}
+        """#
+        let layer = try decoder.decode(LayersData.self, from: Data(json.utf8)).repository?["p5"]?.value?.layer(isStacked: true)
+        expect(layer?.standing == .draft && layer?.unresolved == 1 && layer?.checks == .passing, "\(String(describing: layer))")
+        func why(_ text: String) -> String? { Refusal.message(in: Data(text.utf8)) }
+        expect(why(#"{"message":"Validation Failed","errors":[{"message":"Not a chain"}]}"#) == "Not a chain", "the useful part")
+        expect(why(#"{"status":"failed","details":{"message":"Not ready"}}"#) == "Not ready" && why("<html>") == nil, "wherever it is")
     }
 
     check("what GitHub sends: bots, unsent reviews, and Markdown's odd corners") {

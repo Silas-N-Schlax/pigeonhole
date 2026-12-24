@@ -622,6 +622,7 @@ public final class AppState {
             client: { [unowned self] in try await currentClient() },
             pullRequest: { [unowned self] in pullRequest(from: $0, isDefault: $1) },
             places: { [unowned self] in places },
+            target: { [unowned self] in self.target(for: .pullRequest($0)) },
             viewer: { [unowned self] in Person(login: viewer, avatar: viewer.isEmpty ? nil : URL(string: "https://github.com/\(viewer).png?size=80")) },
             didChange: { [weak self] in self?.rescanCheckouts() },
             openWindow: { [weak self] in self?.onOpenDiff?($0) },

@@ -38,9 +38,16 @@ extension DiffSession {
             }
         }
         if overlay == .scope { return scopeRows(matches) }
-        let places = services.places().filter { $0.id != target.id && (words.isEmpty || matches("\($0.title) \($0.target.branch) \($0.target.repoLabel)")) }
-            .map { GoToMenu.Row(id: "place " + $0.id, title: $0.title, detail: $0.target.repo, section: words.isEmpty ? nil : "Go to", isDirty: $0.changedFiles > 0, action: .place($0.target)) }
-        guard !words.isEmpty else { return places }
+        let layers = (stack?.layers ?? []).reversed().filter { $0.number != layer?.number && matches("\($0.title) \($0.branch) #\($0.number)") }
+            .compactMap { layer in
+                target(for: layer).map {
+                    GoToMenu.Row(id: "layer \(layer.number)", title: layer.title, detail: "#\(layer.number), \(layer.standing.label.lowercased())", section: isStacked ? "This stack" : "Builds on each other", action: .place($0))
+                }
+            }
+        let here = Set((stack?.layers ?? []).compactMap { target(for: $0)?.id } + [target.id])
+        let places = services.places().filter { !here.contains($0.id) && (words.isEmpty || matches("\($0.title) \($0.target.branch) \($0.target.repoLabel)")) }
+            .map { GoToMenu.Row(id: "place " + $0.id, title: $0.title, detail: $0.target.repo, section: words.isEmpty && layers.isEmpty ? nil : "Go to", isDirty: $0.changedFiles > 0, action: .place($0.target)) }
+        guard !words.isEmpty else { return layers + places }
         let files: [GoToMenu.Row] = isUncommitted
             ? files.filter { matches($0.path) }.map {
                 GoToMenu.Row(id: "file " + $0.id, title: $0.name, detail: $0.side == .staged ? "staged" : $0.folder, section: "Files", action: .file($0))
@@ -49,7 +56,7 @@ extension DiffSession {
                 GoToMenu.Row(id: "path " + $1.path, title: FilePath.name($1.path), detail: FilePath.folder($1.path), section: "Files", action: .pathInHistory($0))
             }
         let commands = DiffCommand.allCases.filter { $0 != .goTo && matches($0.title) }.map { command($0, section: "Do") }
-        return files + places + commitRows(history, matches, section: "Commits").prefix(Self.commitsInGoTo) + commands
+        return files + layers + places + commitRows(history, matches, section: "Commits").prefix(Self.commitsInGoTo) + commands
     }
 
     private static let commitsInGoTo = 8
@@ -80,7 +87,7 @@ extension DiffSession {
         overlay = nil
         switch row.action {
         case .scope(let scope): look(at: scope)
-        case .place(let target): if !inNewWindow, let onGoTo { onGoTo(target) } else { services.openWindow(target) }
+        case .place(let target): if !inNewWindow, let onGoTo { onGoTo(target, nil) } else { services.openWindow(target) }
         case .file(let file): select(file)
         case .pathInHistory(let index): jump(toFile: index)
         case .command(let command): perform(command)
@@ -141,6 +148,10 @@ extension DiffSession {
         }
         // Italic in a reply, and the way out everywhere else.
         if isTyping, overlay == .pullRequest, ["⌘I", "⌘B", "⌘E", "⌘↩"].contains(key.text) { return false }
+        if overlay == .pullRequest, !isTyping, let command, [.olderCommit, .newerCommit].contains(command) {
+            stepStack(up: command == .newerCommit)
+            return true
+        }
         if overlay != nil {
             if overlay == .stashes, !isTyping, ["↓", "↑"].contains(key.text) {
                 moveStash(by: key.text == "↓" ? 1 : -1)

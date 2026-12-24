@@ -247,6 +247,9 @@ struct SampleProject {
 struct SampleReview: GitHubClient {
     var isReady = false
     var isDraft = false
+    var stack: PullRequestStack?
+
+    func fetchStack(owner: String, repo: String, number: Int) async throws -> PullRequestStack? { stack }
 
     func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice] {
         [ReviewerChoice(id: "web", name: "Web team", detail: "Team", isTeam: true), ReviewerChoice(id: "design", name: "Design", detail: "Team", isTeam: true)]
@@ -272,12 +275,12 @@ struct SampleReview: GitHubClient {
             ]),
         ]
         return PullRequestDetails(
-            id: "pr", number: number, title: "Event menus", body: "Lets organizers add a menu to an event and show it on the event page.",
-            url: URL(string: "https://github.com/northwind/web/pull/138")!, isDraft: isDraft, createdAt: hours(72), author: you, base: "main", head: "event-menus", headCommit: "a",
+            id: "pr", number: number, title: "Event menus", body: SampleStack.body,
+            url: URL(string: "https://github.com/northwind/web/pull/138")!, isDraft: isDraft, createdAt: hours(72), author: you, base: stack == nil ? "main" : "item-prices", head: "event-menus", headCommit: "a",
             mergeState: isReady ? "CLEAN" : "BLOCKED", reviewDecision: isReady ? .approved : .changesRequested,
             reviewers: isDraft ? [] : isReady ? [Reviewer(person: priya, verdict: .approved), Reviewer(person: marcus, verdict: .approved)]
                 : [Reviewer(person: priya, verdict: .changesRequested), Reviewer(person: marcus, verdict: .waiting)],
-            threads: isDraft ? [] : isReady ? threads.map { var done = $0; done.isResolved = true; return done } : threads, commitCount: 3
+            threads: isDraft ? [] : isReady ? threads.map { var done = $0; done.isResolved = true; return done } : threads, commitCount: 3, additions: 214, deletions: 12
         )
     }
 }

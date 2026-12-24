@@ -216,12 +216,13 @@ func runDiffs() async throws {
     let project = try SampleProject()
     defer { project.remove() }
     drawFaces()
+    SampleStack.drawPicture()
     CodeStyle.editorFamilies = await SyntaxHighlighter.shared.fontFamilies
     let pr = board.mine.first { $0.branch == "event-menus" }!
 
-    func open(_ theme: Theme, ready: Bool = false, draft: Bool = false) async -> (DiffSession, AppState) {
+    func open(_ theme: Theme, ready: Bool = false, draft: Bool = false, stack: PullRequestStack? = nil) async -> (DiffSession, AppState) {
         let state = AppState(
-            connect: { SampleReview(isReady: ready, isDraft: draft) },
+            connect: { SampleReview(isReady: ready, isDraft: draft, stack: stack) },
             defaults: UserDefaults(suiteName: "pigeonhole-snapshots-\(UUID().uuidString)")!,
             tagStore: TagStore(directory: project.root), scanBranches: { _ in branches },
             scanCheckouts: { _ in [Checkout(directory: project.folder, owner: "northwind", repo: "web", branch: "event-menus", changedFiles: 4)] }
@@ -260,6 +261,9 @@ func runDiffs() async throws {
     dark.perform(.history)
     await dark.settle()
     dark.perform(.pullRequest)
+    await snapshot(dark, darkState, to: "diff-pull-request.png")
+    dark.overlay = nil
+    dark.openThread("t1")
     await snapshot(dark, darkState, to: "diff-comments.png")
     dark.perform(.stashes)
     await snapshot(dark, darkState, to: "diff-stashes.png")
@@ -282,6 +286,21 @@ func runDiffs() async throws {
     await snapshot(light, lightState, to: "diff-merge.png")
     light.perform(.pullRequest)
     await snapshot(light, lightState, to: "diff-mailroom.png")
+
+    for (theme, name) in [(Theme.walnut, "stack"), (.mailroom, "stack-light")] {
+        let (stacked, state) = await open(theme, ready: true, stack: SampleStack.stack(isMade: true))
+        stacked.perform(.pullRequest)
+        await stacked.settle()
+        await snapshot(stacked, state, to: "diff-\(name).png")
+        stacked.isMergeMenuOpen = true
+        await snapshot(stacked, state, to: "diff-\(name)-menu.png")
+        stacked.startStackMerge(upTo: 141)
+        await snapshot(stacked, state, to: "diff-\(name)-merge.png")
+    }
+    let (chain, chainState) = await open(.walnut, ready: true, stack: SampleStack.stack(isMade: false))
+    chain.perform(.pullRequest)
+    await chain.settle()
+    await snapshot(chain, chainState, to: "diff-stack-offer.png")
 }
 
 if CommandLine.arguments.dropFirst(2).first != "diffs" { await run() }

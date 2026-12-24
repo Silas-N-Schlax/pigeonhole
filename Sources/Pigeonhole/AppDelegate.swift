@@ -29,7 +29,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.buildMainMenu()
-        NSApp.applicationIconImage = MarkImage.appIcon()
         state = AppState()
         diffs = DiffWindows(state)
 

@@ -303,5 +303,29 @@ func runDiffs() async throws {
     await snapshot(chain, chainState, to: "diff-stack-offer.png")
 }
 
+/// Every size macOS asks for, ready for `iconutil`.
+@MainActor
+func writeIcon() throws {
+    let folder = outputDirectory.appendingPathComponent("AppIcon.iconset")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for points in [16, 32, 128, 256, 512] {
+        for scale in [1, 2] {
+            let pixels = points * scale
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ) else { continue }
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            MarkImage.appIcon().draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
+            let name = "icon_\(points)x\(points)\(scale == 2 ? "@2x" : "").png"
+            try rep.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name))
+        }
+    }
+}
+
+if CommandLine.arguments.dropFirst(2).first == "icon" {
+    try writeIcon()
+    exit(0)
+}
 if CommandLine.arguments.dropFirst(2).first != "diffs" { await run() }
 try await runDiffs()

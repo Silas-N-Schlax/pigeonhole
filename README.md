@@ -172,3 +172,10 @@ swift run PigeonholeSnapshots docs/screenshots    # regenerate these screenshots
 ```
 
 The screenshots are rendered from made-up sample data, never real PRs.
+
+The app's icon is drawn in `Mark.swift`. After changing it, save it again:
+
+```sh
+swift run PigeonholeSnapshots dist icon
+iconutil -c icns dist/AppIcon.iconset -o Resources/AppIcon.icns
+```

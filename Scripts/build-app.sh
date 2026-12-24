@@ -32,6 +32,8 @@ cp "$BUILD_DIR/$PRODUCT_NAME" "$STAGED_APP/Contents/MacOS/$APP_NAME"
 # Dev preset gets JetBrains Mono without any font-loading code.
 find Resources/Fonts -name '*.ttf' -exec cp {} "$STAGED_APP/Contents/Resources/Fonts/" \;
 
+cp Resources/AppIcon.icns "$STAGED_APP/Contents/Resources/"
+
 cat > "$STAGED_APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,6 +41,8 @@ cat > "$STAGED_APP/Contents/Info.plist" <<PLIST
 <dict>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
     <key>CFBundleName</key>

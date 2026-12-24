@@ -335,6 +335,8 @@ extension AnyTransition {
 /// Lays children out in rows, wrapping when a row runs out of width.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
+    /// Lets one that's wider than the row shrink to fit it.
+    var shrinks = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? .infinity
@@ -343,7 +345,7 @@ struct FlowLayout: Layout {
         var rowHeight: CGFloat = 0
         var widest: CGFloat = 0
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = subview.sizeThatFits(shrinks ? ProposedViewSize(width: width, height: nil) : .unspecified)
             if x > 0, x + size.width > width {
                 y += rowHeight + spacing
                 x = 0
@@ -361,7 +363,7 @@ struct FlowLayout: Layout {
         var y = bounds.minY
         var rowHeight: CGFloat = 0
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = subview.sizeThatFits(shrinks ? ProposedViewSize(width: bounds.width, height: nil) : .unspecified)
             if x > bounds.minX, x + size.width > bounds.maxX {
                 y += rowHeight + spacing
                 x = bounds.minX

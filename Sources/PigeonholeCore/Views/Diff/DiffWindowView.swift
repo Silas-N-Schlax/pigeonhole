@@ -125,6 +125,10 @@ struct DiffHeader: View {
                 }
                 if session.pullRequest != nil {
                     QuietButton(help: "Comments and merge (\(session.settings.key(for: .pullRequest)))", isOn: session.overlay == .pullRequest, action: { session.perform(.pullRequest) }) {
+                        if let place = session.stackPosition {
+                            Image(systemName: "square.3.layers.3d").font(.system(size: 12, weight: .medium))
+                            Text("\(place.index) of \(place.count)").monospacedDigit().padding(.trailing, 4)
+                        }
                         Image(systemName: "bubble.left").font(.system(size: 12, weight: .medium))
                         let open = session.details?.unresolvedCount ?? session.pullRequest?.unresolvedThreads ?? 0
                         Text(open > 0 ? "\(open)" : "PR").monospacedDigit()

@@ -349,7 +349,13 @@ extension Repository {
     }
 
     public func pull(branch: String) async throws {
-        guard let remote = await remoteBranch(for: branch)?.remote else { throw GitFailure("This branch isn’t on GitHub yet") }
+        guard let (remote, ref) = await remoteBranch(for: branch) else { throw GitFailure("This branch isn’t on GitHub yet") }
+        if let start = try await rebuiltFrom(remote: remote, ref: ref) {
+            let output = try await git.attempt(["rebase", "-q", "--autostash", "--onto", ref, start])
+            if try await status().hasConflicts { throw GitFailure("Pulled, with conflicts to sort out") }
+            if output.status != 0 { throw GitFailure(GitRunner.summary(of: output)) }
+            return
+        }
         // Git won't guess between merging and rebasing without being told.
         let rebase = try await git.attempt(["config", "pull.rebase"]).status == 0
         let fastForward = try await git.attempt(["config", "pull.ff"]).status == 0
@@ -358,6 +364,18 @@ extension Repository {
         if try await status().hasConflicts { throw GitFailure("Pulled, with conflicts to sort out") }
         guard output.status != 0 else { return }
         throw GitFailure(GitRunner.summary(of: output))
+    }
+
+    /// Merging part of a stack has GitHub rebuild the branches above it. Pulling
+    /// one the usual way would bring every old commit back beside its new copy,
+    /// so this finds where your own commits start, to move only those.
+    private func rebuiltFrom(remote: String, ref: String) async throws -> String? {
+        let fetched = try await git.attempt(["fetch", "-q", remote])
+        guard fetched.status == 0 else { throw GitFailure(GitRunner.summary(of: fetched)) }
+        let shared = try await git.attempt(["merge-base", ref, "HEAD"])
+        // Where the remote's copy used to be, from git's own log of it.
+        let start = try await git.attempt(["merge-base", "--fork-point", ref, "HEAD"])
+        return start.status == 0 && !start.line.isEmpty && start.line != shared.line ? start.line : nil
     }
 
     /// Git reads `*` and `[` in a path as a pattern unless told not to.

@@ -93,7 +93,17 @@ public enum AppConfig {
         public static let toastSeconds = 6.0
         public static let errorSeconds = 12.0
         public static let stashSize = CGSize(width: 920, height: 600)
-        public static let pullRequestWidth: CGFloat = 660
+        public static let pullRequestWidth: CGFloat = 760
+        public static let pullRequestHeight: CGFloat = 800
+        public static let stackWidth: CGFloat = 272
+        /// Seconds between asking whether a stack has merged, and how often.
+        public static let stackMergeDelay: Double = 1.5
+        public static let stackMergeTries = 200
+        public static let mergeMenuWidth: CGFloat = 340
+        /// Past this a line of prose is hard to follow back.
+        public static let proseWidth: CGFloat = 640
+        public static let imageHeight: CGFloat = 460
+        public static let maxImageBytes = 25_000_000
         public static let reviewersWidth: CGFloat = 330
         public static let reviewersListHeight: CGFloat = 320
         public static let menuWidth: CGFloat = 500
@@ -125,6 +135,8 @@ public enum AppConfig {
         /// Pages of 100 per repo list in the tag picker, so a huge org can't
         /// stall Settings.
         public static let maxRepoPages = 10
+        /// Pages of 100 open PRs looked through for ones that build on yours.
+        public static let maxStackPages = 3
         /// Pages of 100 conversations on one PR.
         public static let maxThreadPages = 10
     }

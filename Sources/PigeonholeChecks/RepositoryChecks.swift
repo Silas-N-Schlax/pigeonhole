@@ -293,6 +293,35 @@ func repositoryChecks() async {
         }
     }
 
+    await check("pulling a branch GitHub rebuilt moves only your own commits") {
+        let origin = try ScratchRepo(bare: true)
+        defer { origin.remove() }
+        let one = try ScratchRepo(clonedFrom: origin)
+        defer { one.remove() }
+        func commit(_ repo: ScratchRepo, _ name: String) throws {
+            try repo.write("\(name).txt", name)
+            try repo.commit(name)
+        }
+        try commit(one, "Base")
+        try one.sh("push", "-q", "-u", "origin", "HEAD:main")
+        try one.sh("switch", "-q", "-c", "top")
+        for name in ["Below 1", "Below 2", "Top"] { try commit(one, name) }
+        try one.sh("push", "-q", "-u", "origin", "top")
+        // What's left after the PR below is squashed onto main.
+        let two = try ScratchRepo(clonedFrom: origin)
+        defer { two.remove() }
+        try two.sh("switch", "-q", "top")
+        try two.sh("reset", "-q", "--soft", "origin/main")
+        try two.sh("commit", "-q", "-m", "Below, squashed", "--", "Below 1.txt", "Below 2.txt")
+        try two.sh("commit", "-q", "-m", "Top")
+        try two.sh("push", "-q", "--force")
+        try commit(one, "Mine")
+        try one.write("Mine.txt", "not committed\n")
+        try await one.repo.pull(branch: "top")
+        expect(try one.sh("log", "--format=%s") == "Mine\nTop\nBelow, squashed\nBase\n", "nothing twice: \(try one.sh("log", "--format=%s"))")
+        expect(one.read("Mine.txt") == "not committed\n", "work in progress is kept")
+    }
+
     await check("push publishes under its own name, pull merges, and neither forces") {
         let origin = try ScratchRepo(bare: true)
         defer { origin.remove() }

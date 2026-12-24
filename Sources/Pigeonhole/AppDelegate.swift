@@ -29,7 +29,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.buildMainMenu()
-        NSApp.applicationIconImage = MarkImage.appIcon()
         state = AppState()
         diffs = DiffWindows(state)
 
@@ -71,6 +70,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !diffs.isEmpty { diffs.bringForward() }
         return false
     }
+
+    @objc private func nextWindow() { diffs.cycle(by: 1) }
+    @objc private func previousWindow() { diffs.cycle(by: -1) }
 
     // MARK: - Board
 
@@ -288,7 +290,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Next Window", action: #selector(nextWindow), keyEquivalent: "`")
+        windowMenu.addItem(withTitle: "Previous Window", action: #selector(previousWindow), keyEquivalent: "~")
         main.addItem(submenu: windowMenu, title: "Window")
+        // Lists the open windows at the bottom, each by its branch.
+        NSApp.windowsMenu = windowMenu
 
         return main
     }

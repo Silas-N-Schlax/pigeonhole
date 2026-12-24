@@ -50,14 +50,18 @@ final class DiffWindows: NSObject, NSWindowDelegate {
             if let window { self?.toggleFill(window) }
         }
         // Once the menu that asked is done with its click or key press.
-        window.session.onGoTo = { [weak self, weak window] target in
-            Task { if let window { self?.go(to: target, in: window) } }
+        window.session.onGoTo = { [weak self, weak window] target, stack in
+            Task { if let window { self?.go(to: target, stack: stack, in: window) } }
         }
         window.session.start(refreshEvery: state.refreshMinutes)
     }
 
-    private func go(to target: DiffTarget, in window: DiffWindow) {
-        if self.window(on: target) != nil { return open(target) }
+    private func go(to target: DiffTarget, stack: PullRequestStack?, in window: DiffWindow) {
+        if let other = self.window(on: target) {
+            open(target)
+            if let stack { other.session.open(in: stack) }
+            return
+        }
         // Closed in the moment since.
         guard windows.contains(window) else { return }
         lastTarget = target
@@ -65,7 +69,9 @@ final class DiffWindows: NSObject, NSWindowDelegate {
         Task { [weak window] in
             if let failure = await old.leave() { window?.session.show(GitFailure(failure)) }
         }
-        window.show(state.diffSession(for: target))
+        let next = state.diffSession(for: target)
+        if let stack { next.open(in: stack) }
+        window.show(next)
         begin(window)
     }
 
@@ -109,6 +115,15 @@ final class DiffWindows: NSObject, NSWindowDelegate {
         let ordered = NSApp.orderedWindows.compactMap { $0 as? DiffWindow }
         for window in ordered.reversed() { window.orderFront(nil) }
         (ordered.first ?? windows.first)?.makeKeyAndOrderFront(nil)
+    }
+
+    /// ⌘`. In the order they were opened, since going by what's in front
+    /// would only ever swap the top two.
+    func cycle(by step: Int) {
+        let open = windows.filter { !$0.isMiniaturized }
+        guard !open.isEmpty else { return }
+        let next = open.firstIndex { $0.isKeyWindow }.map { ($0 + step + open.count) % open.count } ?? 0
+        open[next].makeKeyAndOrderFront(nil)
     }
 
     var isEmpty: Bool { windows.isEmpty }

@@ -77,15 +77,16 @@ public enum MarkImage {
         return image
     }
 
-    /// The colored mark for the About panel. There's no Dock icon to need a
-    /// full icon set.
+    /// The colored mark, on Apple's icon grid: any bigger and it would stand
+    /// out in the Dock and ⌘Tab. Saved as Resources/AppIcon.icns, since those
+    /// read it from the app on disk.
     public static func appIcon() -> NSImage {
         NSImage(size: NSSize(width: 256, height: 256), flipped: true) { rect in
             NSColor(hex: 0xF1F0EC).setFill()
-            NSBezierPath(roundedRect: rect.insetBy(dx: 16, dy: 16), xRadius: 52, yRadius: 52).fill()
+            NSBezierPath(roundedRect: rect.insetBy(dx: 25, dy: 25), xRadius: 46, yRadius: 46).fill()
             let transform = NSAffineTransform()
-            transform.translateX(by: 44, yBy: 52)
-            transform.scale(by: 9.4)
+            transform.translateX(by: 50.3, yBy: 58.9)
+            transform.scale(by: 8.64)
             transform.concat()
             NSColor.white.setFill()
             NSBezierPath(roundedRect: MarkGeometry.frame, xRadius: 2.5, yRadius: 2.5).fill()

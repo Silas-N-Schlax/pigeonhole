@@ -17,6 +17,8 @@ struct DiffServices {
     /// The PR for a branch, once the board knows of one.
     var pullRequest: (_ key: String, _ isDefault: Bool) -> PullRequest?
     var places: () -> [Place]
+    /// Where a PR opens: its folder if it's on this Mac, or GitHub.
+    var target: (PullRequest) -> DiffTarget = { DiffTarget(owner: $0.owner, repo: $0.repo, branch: $0.branch, source: .gitHub, pullRequest: $0) }
     var viewer: () -> Person
     /// Something here changed what the board shows.
     var didChange: () -> Void
@@ -80,7 +82,7 @@ public final class DiffSession: Identifiable {
     var overlay: DiffOverlay? {
         didSet {
             guard overlay != .pullRequest else { return }
-            (isMergeMenuOpen, isConfirmingMerge, replyingTo) = (false, false, nil)
+            (isMergeMenuOpen, isConfirmingMerge, replyingTo, mergeUpTo) = (false, false, nil, nil)
         }
     }
     var isSyncOpen = false
@@ -104,6 +106,17 @@ public final class DiffSession: Identifiable {
     @ObservationIgnored var mergeHead = ""
     /// A thread to scroll to when the comments open.
     var focusedThread: String?
+
+    // MARK: The stack
+
+    /// The stack this PR is in, or could be made into.
+    var stack: PullRequestStack?
+    /// How far up to merge, when that isn't the PR you're on.
+    var mergeUpTo: Int?
+    var isMergingStack = false
+    /// The commits you were looking at when you said to merge.
+    @ObservationIgnored var stackHeads: [String] = []
+    @ObservationIgnored private var stackTask: Task<Void, Never>?
 
     // MARK: Reviewers
 
@@ -142,8 +155,9 @@ public final class DiffSession: Identifiable {
     @ObservationIgnored var wantedPath: String?
     @ObservationIgnored var cachedDiffs: [String: [FileDiff]] = [:]
     @ObservationIgnored public var onToggleFullScreen: (() -> Void)?
-    /// Shows somewhere else in this same window.
-    @ObservationIgnored public var onGoTo: ((DiffTarget) -> Void)?
+    /// Shows somewhere else in this same window. Given a stack, it opens on
+    /// the PR with that beside it.
+    @ObservationIgnored public var onGoTo: ((DiffTarget, PullRequestStack?) -> Void)?
 
     public nonisolated var id: String { target.id }
 
@@ -190,6 +204,7 @@ public final class DiffSession: Identifiable {
         paneTask?.cancel()
         colorTask?.cancel()
         mergeCheck?.cancel()
+        stackTask?.cancel()
         services.drafts.texts["commit " + target.id] = message.isEmpty ? nil : message
         toastTimer?.cancel()
         watcher?.stop()
@@ -305,8 +320,9 @@ public final class DiffSession: Identifiable {
     }
 
     private func forgetDetails() {
-        details = nil
+        (details, stack) = (nil, nil)
         mergeCheck?.cancel()
+        stackTask?.cancel()
         if overlay == .pullRequest { overlay = nil }
         (isConfirmingMerge, isMergeMenuOpen) = (false, false)
     }
@@ -315,7 +331,9 @@ public final class DiffSession: Identifiable {
     /// has the answer moments later.
     private func askAgainIfUnsure(_ tries: Int) {
         mergeCheck?.cancel()
-        guard tries > 0, let details, details.state == .open, details.mergeable == .unknown || details.mergeState == "UNKNOWN" else { return }
+        guard tries > 0, let details, details.state == .open,
+              details.mergeable == .unknown || details.mergeState == "UNKNOWN" || stack?.layers.contains(where: { $0.standing == .checking }) == true
+        else { return }
         mergeCheck = Task { [weak self] in
             try? await Task.sleep(for: .seconds(AppConfig.Diff.mergeCheckDelay))
             guard !Task.isCancelled else { return }
@@ -338,8 +356,14 @@ public final class DiffSession: Identifiable {
             // The window may be on another branch by the time this lands.
             guard asked == branch, pullRequest.map({ $0.number == pr.number }) ?? true else { return }
             detailsError = nil
-            defer { askAgainIfUnsure(tries) }
+            stackTask?.cancel()
+            stackTask = Task { [weak self] in
+                await self?.loadStack()
+                if !Task.isCancelled { self?.askAgainIfUnsure(tries) }
+            }
             guard fresh != details else {
+                // The same, but its pictures' addresses run out.
+                if overlay == .pullRequest { details = fresh }
                 if pane.failure != nil { showPane() }
                 return
             }
@@ -481,6 +505,7 @@ public final class DiffSession: Identifiable {
         await reload()
         await paneToLoad()
         await colorTask?.value
+        await stackTask?.value
     }
 
     func show(_ text: String, undo: (() async throws -> Void)? = nil) {

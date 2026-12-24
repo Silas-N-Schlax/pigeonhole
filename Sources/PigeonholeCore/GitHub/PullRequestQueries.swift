@@ -7,7 +7,7 @@ extension Queries {
       repository(owner: $owner, name: $repo) {
         squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerPermission
         pullRequest(number: $number) {
-          id number title body url state isDraft createdAt headRefOid baseRefName headRefName
+          id number title body bodyHTML additions deletions url state isDraft createdAt headRefOid baseRefName headRefName
           mergeable mergeStateStatus reviewDecision viewerCanUpdate
           author { ...who }
           reviewRequests(first: 20) { nodes { requestedReviewer { 
@@ -15,8 +15,8 @@ extension Queries {
             ... on Team { id login: name teamAvatar: avatarUrl(size: 80) }
           } } }
           latestOpinionatedReviews(first: 20) { nodes { state author { ...who } } }
-          comments(last: 100) { nodes { id body createdAt author { ...who } } }
-          reviews(last: 100) { nodes { id body state createdAt author { ...who } } }
+          comments(last: 100) { nodes { id body bodyHTML createdAt author { ...who } } }
+          reviews(last: 100) { nodes { id body bodyHTML state createdAt author { ...who } } }
           reviewThreads(first: 100) { ...threads }
           commits(last: 100) { totalCount nodes { commit {
             oid abbreviatedOid messageHeadline messageBody committedDate
@@ -42,7 +42,7 @@ extension Queries {
       pageInfo { hasNextPage endCursor }
       nodes {
         id isResolved path line originalLine diffSide viewerCanReply viewerCanResolve
-        comments(first: 100) { nodes { id body diffHunk createdAt author { ...who } } }
+        comments(first: 100) { nodes { id body bodyHTML diffHunk createdAt author { ...who } } }
       }
     }
     """
@@ -204,12 +204,13 @@ struct DetailsData: Decodable {
     struct Note: Decodable {
         let id: String
         let body: String
+        let bodyHTML: String?
         let createdAt: Date
         let author: Who?
         let diffHunk: String?
         let state: String?
 
-        var comment: Comment { Comment(id: id, author: author?.person ?? .ghost, body: body, date: createdAt) }
+        var comment: Comment { Comment(id: id, author: author?.person ?? .ghost, body: body, date: createdAt, images: ImageLinks(body, html: bodyHTML ?? "")) }
     }
 
     struct Thread: Decodable {
@@ -272,6 +273,9 @@ struct DetailsData: Decodable {
         let number: Int
         let title: String
         let body: String
+        let bodyHTML: String?
+        let additions: Int?
+        let deletions: Int?
         let url: URL
         let state: String
         let isDraft: Bool
@@ -328,7 +332,7 @@ struct DetailsData: Decodable {
             repository.squashMergeAllowed ? .squash : nil, repository.mergeCommitAllowed ? .merge : nil,
             repository.rebaseMergeAllowed ? .rebase : nil,
         ].compactMap { $0 }
-        return PullRequestDetails(
+        var details = PullRequestDetails(
             id: node.id, number: node.number, title: node.title, body: node.body, url: node.url,
             state: PullRequestDetails.State(rawValue: node.state) ?? .open, isDraft: node.isDraft, createdAt: node.createdAt,
             author: node.author?.person ?? .ghost, base: node.baseRefName, head: node.headRefName, headCommit: node.headRefOid,
@@ -347,8 +351,11 @@ struct DetailsData: Decodable {
             methods: methods,
             canMerge: ["ADMIN", "MAINTAIN", "WRITE"].contains(repository.viewerPermission ?? ""),
             canUpdate: node.viewerCanUpdate ?? false,
-            canAskReviewers: ["ADMIN", "MAINTAIN", "WRITE", "TRIAGE"].contains(repository.viewerPermission ?? "")
+            canAskReviewers: ["ADMIN", "MAINTAIN", "WRITE", "TRIAGE"].contains(repository.viewerPermission ?? ""),
+            additions: node.additions ?? 0, deletions: node.deletions ?? 0
         )
+        details.images = ImageLinks(node.body, html: node.bodyHTML ?? "")
+        return details
     }
 }
 

@@ -117,6 +117,15 @@ final class DiffWindows: NSObject, NSWindowDelegate {
         (ordered.first ?? windows.first)?.makeKeyAndOrderFront(nil)
     }
 
+    /// ⌘`. In the order they were opened, since going by what's in front
+    /// would only ever swap the top two.
+    func cycle(by step: Int) {
+        let open = windows.filter { !$0.isMiniaturized }
+        guard !open.isEmpty else { return }
+        let next = open.firstIndex { $0.isKeyWindow }.map { ($0 + step + open.count) % open.count } ?? 0
+        open[next].makeKeyAndOrderFront(nil)
+    }
+
     var isEmpty: Bool { windows.isEmpty }
 
     func apply(_ theme: Theme) { windows.forEach { $0.apply(theme) } }

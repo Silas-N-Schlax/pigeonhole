@@ -22,7 +22,7 @@ struct DiffPaneModel {
     var failure: String?
 
     struct Reveal: Equatable {
-        enum Place: Equatable { case top, change(ChangeRef), file(Int) }
+        enum Place: Equatable { case top, change(ChangeRef), file(Int), match(FindMatch) }
 
         let place: Place
         let id: Int
@@ -78,6 +78,7 @@ extension DiffSession {
                 pane.layout.opened = []
                 pane.fresh = [:]
                 pane.styles = [:]
+                find?.forget()
             } else if isUncommitted {
                 markFresh(files)
             }
@@ -98,6 +99,7 @@ extension DiffSession {
                 if isUncommitted, let current = pane.current { pane.show(.change(current)) } else { pane.show(.top) }
             }
             jumpToWanted()
+            lookAgain()
             recolor()
             await fillIn(isOpening: isNew)
         } catch {
@@ -108,7 +110,10 @@ extension DiffSession {
             // reload already on its way will pick another.
             if isUncommitted, let file, !FileManager.default.fileExists(atPath: path(of: file)?.path ?? "") { return }
             // What was here before belongs to something else.
-            if pane.key != key { (pane.key, pane.files, pane.rows, pane.current) = (key, [], [], nil) }
+            if pane.key != key {
+                (pane.key, pane.files, pane.rows, pane.current) = (key, [], [], nil)
+                find?.forget()
+            }
             if pane.files.isEmpty { pane.failure = AppState.describe(error) } else { show(error) }
         }
     }
@@ -131,6 +136,7 @@ extension DiffSession {
             pane.rows = pane.layout.rows(for: files)
             pane.version += 1
             if !isAtTop, let current = pane.current { pane.show(.change(current)) }
+            lookAgain()
             recolor()
         } catch {
             guard !Task.isCancelled else { return }

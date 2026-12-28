@@ -29,6 +29,9 @@ extension DiffSession {
         case .review: if canReview { toggle(.review) }
         case .reviewers: if canAskReviewers { toggle(.reviewers) }
         case .goTo: toggle(.goTo)
+        case .find: openFind()
+        case .nextMatch: stepMatch(by: 1)
+        case .previousMatch: stepMatch(by: -1)
         case .scopes: toggle(.scope)
         case .changes: look(at: .uncommitted)
         case .history: toggleEverything()

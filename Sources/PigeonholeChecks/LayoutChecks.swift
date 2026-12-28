@@ -26,6 +26,30 @@ private func describe(_ rows: [DiffRow]) -> [String] {
 
 @MainActor
 func layoutChecks() async {
+    check("finding ignores case and counts every match on a line") {
+        expect(DiffFind.ranges(of: "menu", in: "Menu.menu(MENUS)") == [0..<4, 5..<9, 10..<14], "\(DiffFind.ranges(of: "menu", in: "Menu.menu(MENUS)"))")
+        expect(DiffFind.ranges(of: "", in: "menu").isEmpty, "nothing typed")
+        expect(DiffFind.ranges(of: "a.c", in: "abc a.c") == [4..<7], "only as typed")
+    }
+
+    await check("finding goes down the file, removed lines before added, and counts unchanged lines once") {
+        let file = sampleDiff(" cat\n-cat old\n+new cat\n dog\n")
+        let found = await DiffFind.matches(of: "cat", in: [file])
+        expect(found.map(\.isOld) == [false, true, false] && found.map(\.range) == [0..<3, 0..<3, 4..<7], "\(found)")
+    }
+
+    await check("a match inside a fold knows which one to open") {
+        let file = sampleDiff((1...30).map { " line \($0)\n" }.joined() + "-a\n+b\n")
+        var layout = DiffLayout()
+        layout.showsWholeFile = false
+        let far = await DiffFind.matches(of: "line 5", in: [file])
+        let near = await DiffFind.matches(of: "line 30", in: [file])
+        guard let key = layout.fold(hiding: far[0], in: [file]) else { return expect(false, "no fold") }
+        expect(layout.fold(hiding: near[0], in: [file]) == nil, "already showing")
+        layout.opened = [key]
+        expect(describe(layout.rows(for: [file])).count == 32 && layout.fold(hiding: far[0], in: [file]) == nil, "opened")
+    }
+
     check("whole files show every line, and only-changes folds the rest until opened") {
         let body = (1...10).map { " l\($0)" } + ["-old", "+new"] + (11...30).map { " l\($0)" } + ["+end"]
         let diff = sampleDiff(body.joined(separator: "\n"))

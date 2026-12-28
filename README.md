@@ -56,6 +56,9 @@ updates as you save.
 - **The whole file**, or only the changes, in one column or side by side,
   colored with your VS Code theme when it's installed. ⌘+ and ⌘- change the
   size of the code and nothing else.
+- **Find** (⌘F) looks through the code on screen, folded lines too, starting
+  with whatever you've highlighted. ↩ and ⇧↩, or ⌘G and ⇧⌘G, step through
+  what it finds.
 - **Sync** pulls and pushes. It never force pushes or switches branches.
 - **Look at anything** from the menu above the files: what isn't committed, the
   entire PR or any one commit. A branch without a PR is compared with the one
@@ -87,6 +90,8 @@ updates as you save.
   hides the windows from any app.
 
 A PR with no local copy opens read-only, straight from GitHub.
+
+![Finding a word in the open file](docs/screenshots/diff-find.png)
 
 ![Two versions side by side](docs/screenshots/diff-side-by-side.png)
 

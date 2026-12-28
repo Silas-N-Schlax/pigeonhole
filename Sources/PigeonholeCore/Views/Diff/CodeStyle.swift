@@ -40,6 +40,9 @@ public struct CodeStyle: Equatable {
     var addedMark: NSColor { blend(theme.good, theme.isDark ? 0.45 : 0.32) }
     var removedMark: NSColor { blend(theme.tag(0).dot, theme.isDark ? 0.42 : 0.26) }
 
+    var matchFill: NSColor { blend(theme.tag(2).dot, theme.isDark ? 0.55 : 0.6) }
+    var otherMatchFill: NSColor { blend(theme.tag(2).dot, theme.isDark ? 0.3 : 0.35) }
+
     private func blend(_ color: Color, _ amount: CGFloat) -> NSColor {
         let base = theme.windowColor
         return base.blended(withFraction: amount, of: NSColor(color).usingColorSpace(.sRGB) ?? base) ?? base

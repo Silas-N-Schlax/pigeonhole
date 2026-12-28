@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 @testable import PigeonholeCore
 @testable import PigeonholeDiff
 
@@ -1092,6 +1092,123 @@ func sessionChecks() async {
         view.layoutSubtreeIfNeeded()
         view.show(content, style: style(13.5), reveal: nil)
         return (view, { view.show(content, style: style($0), reveal: nil) })
+    }
+
+    await check("⌘F finds in the open file, and goes round with return and ⌘G") {
+        let window = await reviewing(longFile())
+        await window.settle()
+        expect(window.handle(KeyCombo("⌘F")) && window.find != nil, "opens")
+        window.isTypingFind = true
+        window.search(for: "LINE 3")
+        await window.settle()
+        expect(window.find?.matches.count == 11 && window.find?.index == 0, "\(String(describing: window.find))")
+        expect(window.pane.reveal?.place == .match(window.find!.matches[0]), "goes to it")
+        expect(window.handle(KeyCombo("↩"), isTyping: true) && window.find?.index == 1, "return")
+        expect(window.handle(KeyCombo("⇧↩"), isTyping: true) && window.find?.index == 0, "shift return")
+        expect(window.handle(KeyCombo("⇧⌘G")) && window.find?.index == 10, "back round to the last")
+        expect(window.handle(KeyCombo("⌘G")) && window.find?.index == 0, "and on to the first")
+        window.stop()
+    }
+
+    await check("finding opens the fold a match is hidden in") {
+        let window = await reviewing(longFile())
+        await window.settle()
+        window.perform(.wholeFile)
+        await window.settle()
+        let rows = window.pane.rows.count
+        window.perform(.find)
+        window.search(for: "line 5")
+        await window.settle()
+        expect(rows < 20 && window.pane.rows.count > rows && window.find?.matches.count == 1, "\(rows) then \(window.pane.rows.count)")
+        window.stop()
+    }
+
+    await check("escape closes find, and nothing found stays put") {
+        let window = await reviewing(longFile())
+        await window.settle()
+        window.perform(.find)
+        let reveal = window.pane.reveal
+        window.search(for: "nowhere")
+        await window.settle()
+        expect(window.find?.matches.isEmpty == true && window.find?.index == nil && window.pane.reveal == reveal, "nothing found")
+        window.perform(.nextMatch)
+        expect(window.find?.index == nil, "nothing to step to")
+        expect(window.handle(nil, isEscape: true) && window.find == nil, "closed")
+        window.stop()
+    }
+
+    await check("find follows you to the next file, and to edits, without moving you") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        for name in ["a", "b"] { try scratch.write("\(name).txt", lines(1...20)) }
+        try scratch.commit("Start")
+        for name in ["a", "b"] { try scratch.write("\(name).txt", lines(1...20, changing: [3: "fox", 15: name == "a" ? "fox" : "y"])) }
+        let window = session(in: scratch)
+        await window.settle()
+        window.perform(.find)
+        window.search(for: "fox")
+        await window.settle()
+        expect(window.find?.matches.count == 2 && window.find?.index == 0, "first file")
+        window.perform(.nextFile)
+        await window.settle()
+        expect(window.find?.matches.count == 1 && window.find?.index == nil, "second file")
+        expect(window.pane.reveal?.place == .change(ChangeRef(file: 0, change: 0)), "on its first change")
+        window.perform(.nextMatch)
+        expect(window.find?.index == 0, "then steps in")
+        try scratch.write("b.txt", lines(1...20, changing: [1: "fox", 3: "fox", 15: "y"]))
+        await window.settle()
+        expect(window.find?.matches.count == 2 && window.find?.index == 1, "still on the same one: \(String(describing: window.find?.index))")
+        window.stop()
+    }
+
+    @MainActor func mouse(_ type: NSEvent.EventType, _ x: CGFloat, row: Int, on view: CodeScrollView, clicks: Int = 1) -> NSEvent {
+        let point = view.canvas.convert(CGPoint(x: x, y: CGFloat(row) * 22 + 11), to: nil)
+        return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+    }
+
+    check("dragging over a change highlights it and doesn't scroll away") {
+        let (view, _) = codeView()
+        view.contentView.scroll(to: CGPoint(x: 0, y: 22 * 180))
+        var picked: [ChangeRef] = []
+        view.canvas.actions.select = { picked.append($0) }
+        view.canvas.mouseDown(with: mouse(.leftMouseDown, 72, row: 19, on: view))
+        view.canvas.mouseDragged(with: mouse(.leftMouseDragged, 300, row: 21, on: view))
+        view.canvas.mouseUp(with: mouse(.leftMouseUp, 300, row: 21, on: view))
+        expect(view.canvas.selectedText == "line 200\na\nb" && picked.isEmpty, "\(view.canvas.selectedText ?? "nil") \(picked)")
+        view.canvas.mouseDown(with: mouse(.leftMouseDown, 200, row: 20, on: view))
+        view.canvas.mouseUp(with: mouse(.leftMouseUp, 200, row: 20, on: view))
+        expect(picked == [ChangeRef(file: 0, change: 0)], "a click still picks it")
+    }
+
+    await check("⌘F looks for what's highlighted, starting from there") {
+        let window = await reviewing(longFile())
+        await window.settle()
+        let (view, _) = codeView()
+        window.reader.canvas = view.canvas
+        view.canvas.mouseDown(with: mouse(.leftMouseDown, 75, row: 4, on: view, clicks: 2))
+        expect(view.canvas.selectedText == "line", "\(view.canvas.selectedText ?? "nil")")
+        window.perform(.find)
+        await window.settle()
+        expect(window.find?.query == "line" && window.find?.index == 4, "\(String(describing: window.find?.index))")
+        window.stop()
+    }
+
+    check("a match far along a long line is brought into view") {
+        let long = String(repeating: "x", count: 400) + "needle"
+        let files = DiffParser.parse(Data("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,2 @@\n a\n+\(long)\n".utf8))
+        let style = CodeStyle(theme: .walnut, typography: Typography(preset: .standard, size: .regular), families: [])
+        let view = CodeScrollView(style: style)
+        view.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        view.layoutSubtreeIfNeeded()
+        var content = CodeContent()
+        (content.key, content.files, content.rows, content.find) = ("x", files, DiffLayout().rows(for: files), "needle")
+        view.show(content, style: style, reveal: nil)
+        let match = FindMatch(file: 0, isOld: false, line: 2, range: 400..<406)
+        guard let frame = view.canvas.frame(of: match) else { return expect(false, "no frame") }
+        view.show(content, style: style, reveal: DiffPaneModel.Reveal(place: .match(match), id: 1))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        let visible = view.contentView.bounds
+        expect(frame.minX > 800 && visible.minX + AppConfig.Diff.gutterWidth <= frame.minX && visible.maxX >= frame.maxX, "\(frame) in \(visible)")
     }
 
     check("changing the code size keeps the line you were reading at the top") {

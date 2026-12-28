@@ -90,6 +90,15 @@ final class CodeScrollView: NSScrollView {
         case .top: break
         case .file(let index):
             if let top = canvas.top(ofFile: index) { move(to: CGPoint(x: 0, y: top), animated: animated) }
+        case .match(let match):
+            guard let frame = canvas.frame(of: match) else { return }
+            let isShown = frame.minY >= visible.minY + 60 && frame.maxY <= visible.maxY - 60
+            let y = isShown ? visible.minY : frame.minY - visible.height / 3
+            // Back to the line's start when the match shows from there.
+            let isNear = frame.maxX <= visible.width - 40
+            let isAcross = frame.minX >= visible.minX + AppConfig.Diff.gutterWidth && frame.maxX <= visible.maxX - 40
+            let x = isAcross ? visible.minX : isNear ? 0 : frame.minX - visible.width / 2
+            if !isShown || !isAcross { move(to: CGPoint(x: x, y: y), animated: animated) }
         case .change(let change):
             guard let span = canvas.span(of: change) else { return }
             let margin: CGFloat = 60
@@ -122,9 +131,12 @@ struct CodeView: NSViewRepresentable {
     let content: CodeContent
     var reveal: DiffPaneModel.Reveal?
     var actions = CodeActions()
+    var reader: CodeReader?
 
     func makeNSView(context: Context) -> CodeScrollView {
-        CodeScrollView(style: CodeStyle(theme: theme, typography: type, codeSize: content.codeSize))
+        let view = CodeScrollView(style: CodeStyle(theme: theme, typography: type, codeSize: content.codeSize))
+        reader?.canvas = view.canvas
+        return view
     }
 
     func updateNSView(_ view: CodeScrollView, context: Context) {

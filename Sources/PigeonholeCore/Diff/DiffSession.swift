@@ -95,6 +95,11 @@ public final class DiffSession: Identifiable {
     }
     var isSyncOpen = false
     var menu = GoToMenu()
+    /// The search box over the code, while it's open.
+    var find: CodeFind?
+    var isTypingFind = false
+    @ObservationIgnored var findTask: Task<Void, Never>?
+    @ObservationIgnored let reader = CodeReader()
     var selectedStash: Stash.ID?
     var stashPane = DiffPaneModel()
     @ObservationIgnored var stashTask: Task<Void, Never>?
@@ -546,6 +551,7 @@ public final class DiffSession: Identifiable {
         await reload()
         await paneToLoad()
         await colorTask?.value
+        await findTask?.value
         await stackTask?.value
     }
 

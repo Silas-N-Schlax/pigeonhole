@@ -169,6 +169,10 @@ extension DiffSession {
             perform(command)
             return true
         }
+        if isTyping, isTypingFind, ["↩", "⇧↩"].contains(key.text) {
+            stepMatch(by: key.text == "↩" ? 1 : -1)
+            return true
+        }
         if key.text == "Space", !isTyping {
             perform(.stageFile)
             return true
@@ -192,6 +196,8 @@ extension DiffSession {
             isSyncOpen = false
         } else if isWritingMessage {
             messageFocus += 1
+        } else if find != nil {
+            closeFind()
         } else if toast != nil {
             toast = nil
         } else {

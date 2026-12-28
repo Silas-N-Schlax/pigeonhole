@@ -109,6 +109,7 @@ public enum AppConfig {
         public static let reviewWidth: CGFloat = 600
         public static let reviewersWidth: CGFloat = 330
         public static let reviewersListHeight: CGFloat = 320
+        public static let findWidth: CGFloat = 330
         public static let menuWidth: CGFloat = 500
         public static let menuListHeight: CGFloat = 424
         public static let avatar: CGFloat = 32

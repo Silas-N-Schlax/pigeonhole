@@ -11,7 +11,8 @@ struct DiffPane: View {
         VStack(spacing: 0) {
             if session.isUncommitted { fileTitle } else { scopeTitle }
             if session.pane.rows.isEmpty { empty } else {
-                CodeView(content: content, reveal: session.pane.reveal, actions: actions)
+                CodeView(content: content, reveal: session.pane.reveal, actions: actions, reader: session.reader)
+                    .overlay(alignment: .topTrailing) { if session.find != nil { FindBar(session: session) } }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -34,6 +35,8 @@ struct DiffPane: View {
         content.freshAt = pane.freshAt
         content.wraps = session.settings.wraps
         content.codeSize = session.settings.codeSize
+        content.find = session.find?.query ?? ""
+        content.match = session.find?.current
         if session.isUncommitted {
             content.side = session.file?.side
         } else {

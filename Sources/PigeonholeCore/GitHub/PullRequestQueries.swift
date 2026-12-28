@@ -41,8 +41,8 @@ extension Queries {
     fragment threads on PullRequestReviewThreadConnection {
       pageInfo { hasNextPage endCursor }
       nodes {
-        id isResolved path line originalLine diffSide viewerCanReply viewerCanResolve
-        comments(first: 100) { nodes { id body bodyHTML diffHunk createdAt author { ...who } } }
+        id isResolved path line originalLine originalStartLine diffSide viewerCanReply viewerCanResolve
+        comments(first: 100) { nodes { id body bodyHTML diffHunk createdAt pullRequestReview { id } author { ...who } } }
       }
     }
     """
@@ -259,6 +259,9 @@ struct DetailsData: Decodable {
         let author: Who?
         let diffHunk: String?
         let state: String?
+        let pullRequestReview: Owner?
+
+        struct Owner: Decodable { let id: String }
 
         var comment: Comment { Comment(id: id, author: author?.person ?? .ghost, body: body, date: createdAt, images: ImageLinks(body, html: bodyHTML ?? "")) }
     }
@@ -269,6 +272,7 @@ struct DetailsData: Decodable {
         let path: String
         let line: Int?
         let originalLine: Int?
+        let originalStartLine: Int?
         let diffSide: String
         let viewerCanReply: Bool
         let viewerCanResolve: Bool
@@ -277,12 +281,20 @@ struct DetailsData: Decodable {
         var thread: CommentThread {
             // The commented line is the last one of the hunk.
             let last = comments.items.first?.diffHunk?.split(separator: "\n").last
-            return CommentThread(
+            var thread = CommentThread(
                 id: id, path: path, line: line, isOnOldSide: diffSide == "LEFT",
                 snippet: last.map { $0.dropFirst().trimmingCharacters(in: .whitespaces) },
                 isResolved: isResolved, canReply: viewerCanReply, canResolve: viewerCanResolve,
                 comments: comments.items.map(\.comment)
             )
+            thread.review = comments.items.first?.pullRequestReview?.id
+            let hunk = comments.items.first?.diffHunk ?? ""
+            if let start = originalStartLine, let end = originalLine, start < end {
+                thread.excerpt = ExcerptLine.excerpt(of: hunk, count: end - start + 1)
+            } else {
+                thread.excerpt = ExcerptLine.excerpt(of: hunk)
+            }
+            return thread
         }
     }
 
@@ -405,6 +417,9 @@ struct DetailsData: Decodable {
             additions: node.additions ?? 0, deletions: node.deletions ?? 0
         )
         details.images = ImageLinks(node.body, html: node.bodyHTML ?? "")
+        details.reviews = node.reviews.items.filter { $0.state != "PENDING" }.map {
+            PullRequestReview(id: $0.id, author: $0.author?.person ?? .ghost, date: $0.createdAt, verdict: $0.state.flatMap(PullRequestReview.Verdict.init(rawValue:)) ?? .commented)
+        }
         return details
     }
 }

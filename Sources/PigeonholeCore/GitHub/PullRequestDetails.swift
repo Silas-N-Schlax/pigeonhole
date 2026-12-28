@@ -65,6 +65,10 @@ public struct CommentThread: Identifiable, Equatable, Sendable {
     public let canReply: Bool
     public let canResolve: Bool
     public var comments: [Comment]
+    /// The review it was left in. A review's own words carry its own id.
+    var review: String?
+    /// The code it's about, as it was then.
+    var excerpt: [ExcerptLine] = []
 
     public init(
         id: String, path: String? = nil, line: Int? = nil, isOnOldSide: Bool = false, snippet: String? = nil,
@@ -172,6 +176,7 @@ public struct PullRequestDetails: Equatable, Sendable {
     public let additions: Int
     public let deletions: Int
     var images = ImageLinks()
+    var reviews: [PullRequestReview] = []
 
     public init(
         id: String, number: Int, title: String, body: String, url: URL, state: State = .open, isDraft: Bool = false,

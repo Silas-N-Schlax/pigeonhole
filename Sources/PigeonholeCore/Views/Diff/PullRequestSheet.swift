@@ -53,7 +53,9 @@ private struct PullRequestPage: View {
                     .padding(.vertical, 22)
                 }
                 .onAppear {
-                    guard let id = session.focusedThread else { return }
+                    guard let id = session.focusedThread.flatMap({ thread in
+                        pr.conversation(showsResolved: showsResolved).lazy.compactMap { $0.place(of: thread) }.first
+                    }) else { return }
                     DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
                 }
             }
@@ -89,9 +91,8 @@ private struct PullRequestPage: View {
         }
         .frame(height: 28)
         .padding(.top, 30)
-        .padding(.bottom, 10)
-        ForEach(pr.openThreads) { ThreadView(session: session, thread: $0).id($0.id) }
-        if showsResolved { ForEach(pr.resolvedThreads) { ThreadView(session: session, thread: $0).id($0.id) } }
+        .padding(.bottom, 12)
+        ForEach(pr.conversation(showsResolved: showsResolved)) { ConversationItemView(session: session, item: $0).id($0.id) }
         if pr.state == .open {
             ReplyBox(session: session, key: pr.id, prompt: "Add a comment", verb: "Comment") { try await $0.comment(on: pr.id, body: $1) }
                 .padding(.top, 4)

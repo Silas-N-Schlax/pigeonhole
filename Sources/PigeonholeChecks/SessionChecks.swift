@@ -12,9 +12,11 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     var diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
     var contents: [String: String] = [:]
     var asked: [String] = []
+    var isSlow = false
 
     func fetchContents(owner: String, repo: String, commit: String, paths: [String]) async throws -> [String: String] {
         asked.append("\(commit) \(paths.joined(separator: " "))")
+        if isSlow { try? await Task.sleep(for: .milliseconds(60)) }
         return contents
     }
     func fetchBoard() async throws -> Board { Board(viewer: "sam", mine: [], reviews: []) }
@@ -319,6 +321,40 @@ func sessionChecks() async {
         for (pr, wanted) in cases { expect(reason(pr) == wanted, "\(reason(pr)), not \(wanted)") }
     }
 
+    check("line comments sit inside the review they were left in, oldest first") {
+        let (dana, sam) = (Person(login: "dana"), Person(login: "sam"))
+        func thread(_ id: String, _ hours: Double, in review: String?, resolved: Bool = false) -> CommentThread {
+            var thread = CommentThread(id: id, path: "a.rb", line: 1, isResolved: resolved, comments: [Comment(id: id + "c", author: dana, body: id, date: base.addingTimeInterval(hours * 3_600))])
+            thread.review = review
+            return thread
+        }
+        var words = CommentThread(id: "R1", comments: [Comment(id: "R1", author: dana, body: "Two things", date: base.addingTimeInterval(7_200))])
+        words.review = "R1"
+        let note = CommentThread(id: "n", comments: [Comment(id: "n", author: sam, body: "hi", date: base)])
+        var pr = details(threads: [note, thread("one", 1, in: "R1"), words, thread("two", 1.5, in: "R1", resolved: true), thread("alone", 5, in: nil), thread("gone", 6, in: "R2", resolved: true)])
+        pr.reviews = [
+            PullRequestReview(id: "R1", author: dana, date: base.addingTimeInterval(7_200), verdict: .changesRequested),
+            PullRequestReview(id: "R2", author: dana, date: base.addingTimeInterval(21_600), verdict: .commented),
+            PullRequestReview(id: "R3", author: sam, date: base.addingTimeInterval(25_000), verdict: .commented),
+        ]
+        func shape(_ showsResolved: Bool) -> [String] {
+            pr.conversation(showsResolved: showsResolved).map { "\($0.id): \($0.words?.body ?? "-") [\($0.threads.map(\.id).joined(separator: " "))]" }
+        }
+        expect(shape(false) == ["n: hi []", "R1: Two things [one]", "alone: - [alone]"], "\(shape(false))")
+        let review = pr.conversation(showsResolved: true)[1]
+        expect(review.place(of: "one") == "R1" && review.place(of: "two") == "thread two" && review.place(of: "alone") == nil, "the first shows whose review it is")
+        expect(shape(true) == ["n: hi []", "R1: Two things [one two]", "alone: - [alone]", "R2: - [gone]"], "\(shape(true))")
+    }
+
+    check("a comment shows the lines it's about, numbered") {
+        let hunk = "@@ -10,5 +10,5 @@ def total\n a\n b\n-c\n+d\n e\n\\ No newline at end of file"
+        let short = ExcerptLine.excerpt(of: hunk)
+        expect(short.map(\.text) == ["b", "c", "d", "e"] && short.map(\.number) == [11, 12, 12, 13], "\(short)")
+        expect(short.map(\.kind) == [.context, .removed, .added, .context], "kinds")
+        expect(ExcerptLine.excerpt(of: hunk, count: 2).map(\.text) == ["d", "e"], "just the lines picked")
+        expect(ExcerptLine.excerpt(of: "").isEmpty, "none")
+    }
+
     check("reads GitHub's answer about a PR") {
         let who = #"{"login":"dana","avatarUrl":"https://avatars.githubusercontent.com/u/1"}"#
         let json = """
@@ -328,14 +364,15 @@ func sessionChecks() async {
         "reviewRequests":{"nodes":[{"requestedReviewer":{"login":"team","avatarUrl":null}},{"requestedReviewer":null}]},
         "latestOpinionatedReviews":{"nodes":[{"state":"APPROVED","author":\(who)}]},
         "comments":{"nodes":[{"id":"c","body":"later","createdAt":"2026-12-03T10:00:00Z","author":\(who)}]},
-        "reviews":{"nodes":[{"id":"r0","body":"","createdAt":"2026-12-01T10:00:00Z","author":\(who)}]},
+        "reviews":{"nodes":[{"id":"r0","body":"","state":"CHANGES_REQUESTED","createdAt":"2026-12-01T10:00:00Z","author":\(who)}]},
         "reviewThreads":{"nodes":[{"id":"t","isResolved":false,"path":"a.rb","line":null,"originalLine":3,"diffSide":"LEFT","viewerCanReply":true,"viewerCanResolve":true,
-          "comments":{"nodes":[{"id":"tc","body":"why","diffHunk":"@@ -1 +1 @@\\n a\\n-  gone","createdAt":"2026-12-02T10:00:00Z","author":null}]}}]},
+          "comments":{"nodes":[{"id":"tc","pullRequestReview":{"id":"r0"},"body":"why","diffHunk":"@@ -1 +1 @@\\n a\\n-  gone","createdAt":"2026-12-02T10:00:00Z","author":null}]}}]},
         "commits":{"totalCount":120,"nodes":[{"commit":{"oid":"h","abbreviatedOid":"h","messageHeadline":"M","committedDate":"2026-12-01T10:00:00Z","author":{"name":"N","user":null},"statusCheckRollup":{"state":"SUCCESS"}}}]}}}}}
         """
         let pr = try GraphQL.decode(DetailsData.self, from: Data(json.utf8)).details!
         expect(pr.author.login == "ghost" && pr.canMerge && pr.methods == [.squash, .rebase], "basics")
         expect(pr.threads.map(\.id) == ["t", "c"], "oldest first, empty reviews dropped: \(pr.threads.map(\.id))")
+        expect(pr.conversation().map(\.id) == ["r0", "c"] && pr.conversation()[0].threads.map(\.id) == ["t"] && pr.reviews[0].verdict == .changesRequested, "inside its review")
         expect(pr.threads[0].snippet == "gone" && pr.threads[0].isOnOldSide && pr.unresolvedCount == 1, "the line it's about")
         expect(pr.reviewers.map(\.verdict) == [.approved, .waiting] && pr.commitCount == 120 && pr.checks == .passing, "\(pr.reviewers)")
     }
@@ -1094,6 +1131,17 @@ func sessionChecks() async {
         return (view, { view.show(content, style: style($0), reveal: nil) })
     }
 
+    await check("a refresh while a whole file is on its way doesn't ask for it again") {
+        let github = longFile()
+        github.isSlow = true
+        let window = await reviewing(github)
+        while github.asked.isEmpty { await Task.yield() }
+        window.showPane()
+        await window.settle()
+        expect(github.asked.count == 1 && window.pane.files.first?.isWhole == true, "\(github.asked)")
+        window.stop()
+    }
+
     await check("⌘F finds in the open file, and goes round with return and ⌘G") {
         let window = await reviewing(longFile())
         await window.settle()
@@ -1364,6 +1412,26 @@ func sessionChecks() async {
         expect(links.url(for: picture)?.absoluteString == "https://private-user-images.githubusercontent.com/1?a=1&b=2", "the signed address")
         expect(links.url(for: "https://tracker.example/x.png") == nil && links.url(for: "https://evilgithubusercontent.com/x") == nil, "never a stranger's server")
         expect(TableLayout.fit([40, 500, 60], in: 300) == [40, 200, 60], "short columns keep their width")
+    }
+
+    check("emoji names turn into emoji, and :shipit: into its picture") {
+        expect(EmojiPiece.split("Go :shipit: now :sob:") == [.text("Go "), .picture("shipit"), .text(" now 😭")], "\(EmojiPiece.split("Go :shipit: now :sob:"))")
+        expect(EmojiPiece.url(for: "shipit")?.absoluteString == "https://github.githubassets.com/images/icons/emoji/shipit.png", "from GitHub")
+        expect(EmojiPiece.split(":+1::heart:!") == [.text("👍❤️!")], "side by side")
+    }
+
+    check("emoji names stay as typed wherever GitHub leaves them") {
+        for text in ["at 10:30:45", "a:100:b", "(:sob:)", ":nope:", ":SOB:", ": sob :", "::", ":"] {
+            expect(EmojiPiece.split(text) == [.text(text)], "\(text): \(EmojiPiece.split(text))")
+        }
+        expect(EmojiPiece.split(":nope: :sob:") == [.text(":nope: 😭")], "one unknown doesn't stop the next")
+    }
+
+    check("emoji names in code and web addresses are left alone") {
+        let text = "`:sob:` https://a.b/:sob: **:sob:**"
+        let styled = try AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        let shown = EmojiPiece.split(styled).map { if case .text(let text) = $0 { String(text.characters) } else { "?" } }.joined()
+        expect(shown == ":sob: https://a.b/:sob: 😭", shown)
     }
 
     check("what GitHub says about a stack, and why it says no") {

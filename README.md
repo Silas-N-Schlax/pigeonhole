@@ -68,8 +68,9 @@ updates as you save.
 - **Stashes** open over the window to look through, apply, pop or delete.
 - **Where a PR goes** is at the top, next to its branch. Double-click
   that bar to fill the screen, and again to go back.
-- **The PR** opens over it too (⌘I), with its description, tables, pictures
-  and all. Read, reply to and resolve comments, and merge from the bottom.
+- **The PR** opens over it too (⌘I), with its description, tables, pictures,
+  emoji and all. Each review keeps its line comments under it, with the code
+  they're about. Read, reply, resolve, and merge from the bottom.
 - **Stacks** are PRs that build on each other. When yours do, one button makes
   them a [GitHub stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs).
   The stack runs down the side of the PR: click one, or press [ and ], to move

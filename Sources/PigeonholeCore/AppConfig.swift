@@ -95,7 +95,10 @@ public enum AppConfig {
         public static let toastSeconds = 6.0
         public static let errorSeconds = 12.0
         public static let stashSize = CGSize(width: 920, height: 600)
-        public static let pullRequestWidth: CGFloat = 760
+        public static let pullRequestWidth: CGFloat = 880
+        /// Code shown above a comment on one line, and above one on many.
+        public static let excerptLines = 4
+        public static let longestExcerpt = 14
         public static let pullRequestHeight: CGFloat = 800
         public static let stackWidth: CGFloat = 272
         /// Seconds between asking whether a stack has merged, and how often.

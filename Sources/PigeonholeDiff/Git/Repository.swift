@@ -58,7 +58,22 @@ public struct Repository: Sendable {
     // MARK: - Reading
 
     public func status() async throws -> RepoStatus {
-        RepoStatus.parse(try await git.run(RepoStatus.arguments).data)
+        var status = RepoStatus.parse(try await git.run(RepoStatus.arguments).data)
+        if status.branch == nil, status.head != nil { status.detachedFrom = await nearestPushedBranch() }
+        return status
+    }
+
+    /// The branch on GitHub whose last commit HEAD is on, give or take
+    /// commits not pushed yet. A worktree made from `origin/x` has no
+    /// branch of its own to go by. An older branch further down is no
+    /// match, since HEAD has moved on from it.
+    private func nearestPushedBranch() async -> String? {
+        guard let base = await baseRef(),
+              let unpushed = try? await git.run(["rev-list", "--count", "--first-parent", "HEAD", "--not", "--remotes=origin"]).line,
+              let refs = try? await git.run([
+                  "for-each-ref", "--points-at", "HEAD~\(unpushed)", "--no-merged", base, "--format=%(refname)", "refs/remotes/origin",
+              ]).text else { return nil }
+        return refs.split(separator: "\n").map { Checkout.branchName(String($0)) }.first { $0 != "HEAD" }
     }
 
     /// The whole file with its changes marked, or just the lines around

@@ -466,6 +466,58 @@ func sessionChecks() async {
         expect(opened == ["menus"], "opens the diff by default")
     }
 
+    await check("a PR out in two folders opens the one you're working in") {
+        func folder(_ name: String, _ files: Int, _ changedAt: Date? = nil) -> Checkout {
+            Checkout(directory: URL(fileURLWithPath: "/tmp/\(name)"), owner: "acme", repo: "web", branch: "menus", changedFiles: files, changedAt: changedAt)
+        }
+        @MainActor func opened(_ folders: [Checkout]) async -> String? {
+            let state = AppState(
+                connect: { DiffGitHub() }, defaults: UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!,
+                tagStore: TagStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+                scanCheckouts: { _ in folders }
+            )
+            await state.refresh()
+            return state.target(for: .pullRequest(pullRequest())).folder?.lastPathComponent
+        }
+        expect(await opened([folder("clone", 0), folder("tree", 4, base)]) == "tree", "the one with changes")
+        expect(await opened([folder("old", 9, base), folder("new", 1, base + 60)]) == "new", "the one saved last")
+        expect(await opened([folder("clone", 0), folder("tree", 0)]) == "clone", "the first, with nothing in either")
+    }
+
+    await check("a worktree with no branch out shows its PR beside what's uncommitted") {
+        let origin = try ScratchRepo(bare: true)
+        let scratch = try ScratchRepo(clonedFrom: origin)
+        defer { [origin, scratch].forEach { $0.remove() } }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.sh("push", "-q", "origin", "main")
+        try scratch.sh("switch", "-q", "-c", "menus")
+        try scratch.write("a.txt", "2\n")
+        try scratch.commit("Menus")
+        try scratch.sh("push", "-q", "origin", "menus")
+        try scratch.sh("checkout", "-q", "--detach", "origin/menus")
+        try scratch.write("b.txt", "new\n")
+        let github = DiffGitHub()
+        github.details = details()
+        let target = DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .checkout(scratch.url), pullRequest: pullRequest())
+        let window = session(target, github: github, pr: nil)
+        await window.settle()
+        await window.loadDetails()
+        await window.settle()
+        expect(window.branch == "menus" && window.isDetached, window.branch)
+        expect(window.pullRequest?.number == pullRequest().number, "has its PR")
+        expect(window.isUncommitted && window.files.map(\.path) == ["b.txt"], "\(window.files.map(\.path))")
+        await window.reload()
+        expect(window.details != nil, "keeps the PR through a refresh")
+        window.look(at: .everything)
+        await window.settle()
+        expect(window.pane.files.map(\.path) == ["a.txt"], "\(window.pane.files.map(\.path))")
+        window.perform(.push)
+        await window.settle()
+        expect(window.toast?.isError == true, "still nothing to push from")
+        window.stop()
+    }
+
     check("key presses name the same shortcuts the settings show") {
         expect(KeyCombo(keyCode: 1, modifiers: [.command, .shift], characters: "S") == KeyCombo("⇧⌘S"), "shifted letters")
         expect(KeyCombo(keyCode: 44, modifiers: [.shift], characters: "?") == KeyCombo("?"), "no shift on symbols")

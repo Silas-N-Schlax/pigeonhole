@@ -193,7 +193,7 @@ public final class DiffSession: Identifiable {
     }
 
     /// The branch that's out right now, which a terminal may have switched.
-    public var branch: String { isDetached ? "detached HEAD" : target.isEditable ? status?.branch ?? target.branch : target.branch }
+    public var branch: String { target.isEditable ? status?.branchLabel ?? target.branch : target.branch }
 
     /// A commit is checked out instead of a branch.
     var isDetached: Bool { target.isEditable && status != nil && status?.branch == nil }
@@ -297,7 +297,7 @@ public final class DiffSession: Identifiable {
             async let pointers = repository.refs()
             async let merging = needsDraft ? repository.mergeMessage() : nil
             let (fresh, found, refs, draft) = (try await current, try await kept, try await pointers, await merging)
-            if let fresh, details != nil, fresh.branch != detailsBranch { forgetDetails() }
+            if let fresh, details != nil, fresh.branchLabel != detailsBranch { forgetDetails() }
             if found != stashes {
                 stashes = found
                 if overlay == .stashes, stash == nil { select(found.first) }
@@ -312,8 +312,8 @@ public final class DiffSession: Identifiable {
                 let old = status
                 status = fresh
                 keepSelection(from: old)
-                if old != nil, old?.fileCount != fresh?.fileCount || old?.branch != fresh?.branch { services.didChange() }
-                if old != nil, old?.branch != fresh?.branch { Task { await loadDetails() } }
+                if old != nil, old?.fileCount != fresh?.fileCount || old?.branchLabel != fresh?.branchLabel { services.didChange() }
+                if old != nil, old?.branchLabel != fresh?.branchLabel { Task { await loadDetails() } }
             }
             // With nothing to commit, the work itself is worth opening on.
             if !hasLoaded, isUncommitted, status?.isClean == true, !ownCommits.isEmpty { scope = .everything }

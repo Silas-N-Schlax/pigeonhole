@@ -60,6 +60,9 @@ public enum FilePath {
 public struct RepoStatus: Equatable, Sendable {
     /// Nil while HEAD is detached.
     public var branch: String?
+    /// While HEAD is detached, the pushed branch its commit belongs to.
+    /// For showing only: there's still nothing to commit to or push.
+    public var detachedFrom: String?
     /// Nil before the first commit.
     public var head: String?
     public var upstream: String?
@@ -71,6 +74,7 @@ public struct RepoStatus: Equatable, Sendable {
 
     public init() {}
 
+    public var branchLabel: String { branch ?? detachedFrom ?? "detached HEAD" }
     public var isClean: Bool { staged.isEmpty && work.isEmpty }
     public var hasConflicts: Bool { work.contains { $0.status == .conflicted } }
 

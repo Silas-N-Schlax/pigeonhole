@@ -195,7 +195,7 @@ extension DiffSession {
             if !isWritingMessage { messageFocus += 1 }
             return
         }
-        let branch = branch
+        let branch = isDetached ? "detached HEAD" : branch
         enqueue { [weak self] in
             let undo = try await repository.commit(text)
             self?.message = ""

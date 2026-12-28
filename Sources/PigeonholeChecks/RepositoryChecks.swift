@@ -494,6 +494,51 @@ func repositoryChecks() async {
         expect(folders.count == 2, "a worktree has two git folders to watch")
     }
 
+    await check("a worktree on a pushed commit goes by that commit's branch") {
+        let origin = try ScratchRepo(bare: true)
+        let scratch = try ScratchRepo(clonedFrom: origin)
+        let tree = scratch.url.path + "-tree"
+        defer {
+            [origin, scratch].forEach { $0.remove() }
+            try? FileManager.default.removeItem(atPath: tree)
+        }
+        try scratch.write("a.txt", "a\n")
+        try scratch.commit("first")
+        try scratch.sh("push", "-q", "origin", "main")
+        for name in ["lower", "upper"] {
+            try scratch.sh("switch", "-q", "-c", name)
+            try scratch.write("\(name).txt", "1\n")
+            try scratch.commit(name)
+            try scratch.sh("push", "-q", "origin", name)
+        }
+        try scratch.sh("switch", "-q", "main")
+        try scratch.sh("worktree", "add", "-q", "--detach", tree, "origin/upper")
+        try Data("b\n".utf8).write(to: URL(fileURLWithPath: tree + "/b.txt"))
+        func listed() async -> [String] {
+            await Checkout.all(of: scratch.url, owner: "me", repo: "a").map { "\($0.branch) \($0.changedFiles)" }
+        }
+        expect(await listed() == ["main 0", "upper 1"], "the nearest branch: \(await listed())")
+        let folder = Repository(directory: URL(fileURLWithPath: tree))
+        expect(try await folder.status().branch == nil, "still no branch to commit to")
+
+        try scratch.sh("-C", tree, "add", "b.txt")
+        try scratch.sh("-C", tree, "commit", "-q", "-m", "Not pushed")
+        expect(await listed() == ["main 0", "upper 0"], "commits on top: \(await listed())")
+
+        try scratch.sh("switch", "-q", "-c", "other", "lower")
+        try scratch.write("other.txt", "1\n")
+        try scratch.commit("Older")
+        try scratch.write("other.txt", "2\n")
+        try scratch.commit("Newer")
+        try scratch.sh("push", "-q", "origin", "other")
+        try scratch.sh("switch", "-q", "main")
+        try scratch.sh("-C", tree, "checkout", "-q", "--detach", "origin/other~1")
+        expect(await listed() == ["main 0"], "not the older branch underneath: \(await listed())")
+
+        try scratch.sh("-C", tree, "checkout", "-q", "--detach", "origin/main")
+        expect(await listed() == ["main 0"], "nobody's branch on main: \(await listed())")
+    }
+
     check("a short diff takes its missing lines from the file, first, middle and last") {
         let short = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -4,3 +4,4 @@\n line 4\n-line 5\n+five\n+and a half\n line 6\n@@ -20,2 +21,1 @@\n line 20\n-line 21\n"
         let file = DiffParser.parse(Data(short.utf8))[0]

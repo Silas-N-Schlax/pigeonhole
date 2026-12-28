@@ -48,7 +48,8 @@ merge from.
 ![A diff window with staged and unstaged files beside the whole file](docs/screenshots/diff.png)
 
 One window per folder, so each clone or worktree keeps to its own branch. It
-updates as you save.
+updates as you save. A PR opens in the folder you're changing it in, even a
+worktree that's on the PR's commit without its branch checked out.
 
 - **Stage, undo and commit** by file or by change. Anything you undo can be
   put back with ⌘Z. The message box turns orange when a commit's name passes 50

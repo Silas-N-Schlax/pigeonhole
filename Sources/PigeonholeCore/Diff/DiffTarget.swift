@@ -67,4 +67,13 @@ public struct Place: Identifiable, Equatable, Sendable {
     public let changedFiles: Int
 
     public var id: String { target.id }
+
+    var ticketKey: String? { TicketKey.of(title: title, branch: target.branch) }
+
+    /// Tells apart places on one card, which often share a name: the
+    /// folder it's in on this Mac, or else the repo, and its PR.
+    var whereabouts: String {
+        let place = if case .checkout(let folder) = target.source { folder.lastPathComponent } else { target.repo }
+        return target.pullRequest.map { "\(place) #\($0.number)" } ?? place
+    }
 }

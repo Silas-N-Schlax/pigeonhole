@@ -53,7 +53,9 @@ private struct PullRequestPage: View {
                     .padding(.vertical, 22)
                 }
                 .onAppear {
-                    guard let id = session.focusedThread else { return }
+                    guard let id = session.focusedThread.flatMap({ thread in
+                        pr.conversation(showsResolved: showsResolved).lazy.compactMap { $0.place(of: thread) }.first
+                    }) else { return }
                     DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
                 }
             }
@@ -89,9 +91,8 @@ private struct PullRequestPage: View {
         }
         .frame(height: 28)
         .padding(.top, 30)
-        .padding(.bottom, 10)
-        ForEach(pr.openThreads) { ThreadView(session: session, thread: $0).id($0.id) }
-        if showsResolved { ForEach(pr.resolvedThreads) { ThreadView(session: session, thread: $0).id($0.id) } }
+        .padding(.bottom, 12)
+        ForEach(pr.conversation(showsResolved: showsResolved)) { ConversationItemView(session: session, item: $0).id($0.id) }
         if pr.state == .open {
             ReplyBox(session: session, key: pr.id, prompt: "Add a comment", verb: "Comment") { try await $0.comment(on: pr.id, body: $1) }
                 .padding(.top, 4)
@@ -115,19 +116,14 @@ private struct PullRequestHeading: View {
                 SmallButton(symbol: "arrow.up.right.square", help: "Open on GitHub") { session.openOnGitHub() }
                 SmallButton(symbol: "xmark", help: "Close (esc)") { session.overlay = nil }
             }
+            HStack(spacing: 6) {
+                Text(pr.head).font(type.ui(13, .medium)).foregroundStyle(theme.dim).lineLimit(1).truncationMode(.middle).help(pr.head)
+                // A long branch name gives way before where it's going does.
+                MergeTarget(base: pr.base).layoutPriority(1)
+            }
             FlowLayout(spacing: 12) {
                 StandingChip(standing: standing)
                 Text("#\(String(pr.number))").monospacedDigit().frame(height: 22)
-                HStack(spacing: 6) {
-                    Text(pr.head).truncationMode(.middle)
-                    Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(theme.faint)
-                    Text(pr.base).truncationMode(.middle)
-                }
-                .font(type.mono(11.5))
-                .foregroundStyle(theme.dim)
-                .frame(maxWidth: 320)
-                .frame(height: 22)
-                .help("\(pr.head) goes into \(pr.base)")
                 // The chip already says so.
                 if pr.checks != .none, standing != .failing, standing != .running {
                     HStack(spacing: 6) {

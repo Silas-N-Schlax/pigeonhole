@@ -11,7 +11,8 @@ struct DiffPane: View {
         VStack(spacing: 0) {
             if session.isUncommitted { fileTitle } else { scopeTitle }
             if session.pane.rows.isEmpty { empty } else {
-                CodeView(content: content, reveal: session.pane.reveal, actions: actions)
+                CodeView(content: content, reveal: session.pane.reveal, actions: actions, reader: session.reader)
+                    .overlay(alignment: .topTrailing) { if session.find != nil { FindBar(session: session) } }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -33,6 +34,9 @@ struct DiffPane: View {
         content.fresh = pane.fresh
         content.freshAt = pane.freshAt
         content.wraps = session.settings.wraps
+        content.codeSize = session.settings.codeSize
+        content.find = session.find?.query ?? ""
+        content.match = session.find?.current
         if session.isUncommitted {
             content.side = session.file?.side
         } else {
@@ -126,6 +130,9 @@ struct DiffPane: View {
                 }
             } else if !session.isUncommitted, session.history.isEmpty {
                 Text("No commits yet").font(type.ui(14, .semibold)).foregroundStyle(theme.text)
+            } else if session.scope == .everything, session.isEmptyBranch {
+                Text("Nothing on this branch yet").font(type.ui(14, .semibold)).foregroundStyle(theme.text)
+                Text("Commits show up here as you make them")
             } else if !session.pane.key.isEmpty {
                 Text("No files changed").font(type.ui(14, .semibold)).foregroundStyle(theme.text)
             }

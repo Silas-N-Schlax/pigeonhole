@@ -14,6 +14,20 @@ public enum DiffParser {
         return parser.finish()
     }
 
+    /// One piece per file. Every line of a file's own starts with a space,
+    /// plus or minus, so none can look like the start of the next.
+    static func sections(_ data: Data) -> [Data] {
+        let mark = Data("diff --git ".utf8)
+        var starts: [Data.Index] = data.starts(with: mark) ? [data.startIndex] : []
+        let newMark = Data([0x0A]) + mark
+        var from = data.startIndex
+        while let found = data.range(of: newMark, in: from..<data.endIndex) {
+            starts.append(found.lowerBound + 1)
+            from = found.upperBound
+        }
+        return starts.enumerated().map { Data(data[$1..<($0 + 1 < starts.count ? starts[$0 + 1] : data.endIndex)]) }
+    }
+
     private struct State {
         var files: [FileDiff] = []
         var file: FileDiff?

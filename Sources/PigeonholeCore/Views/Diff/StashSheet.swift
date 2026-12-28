@@ -108,6 +108,7 @@ struct StashSheet: View {
         content.rows = session.stashPane.rows
         content.styles = session.stashPane.styles
         content.wraps = session.settings.wraps
+        content.codeSize = session.settings.codeSize
         return content
     }
 }

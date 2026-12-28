@@ -45,8 +45,13 @@ extension DiffSession {
                 }
             }
         let here = Set((stack?.layers ?? []).compactMap { target(for: $0)?.id } + [target.id])
-        let places = services.places().filter { !here.contains($0.id) && (words.isEmpty || matches("\($0.title) \($0.target.branch) \($0.target.repoLabel)")) }
-            .map { GoToMenu.Row(id: "place " + $0.id, title: $0.title, detail: $0.target.repo, section: words.isEmpty && layers.isEmpty ? nil : "Go to", isDirty: $0.changedFiles > 0, action: .place($0.target)) }
+        let found = services.places().filter { !here.contains($0.id) && (words.isEmpty || matches("\($0.title) \($0.target.branch) \($0.target.repoLabel)")) }
+        let ticket = ticketKey
+        let sameCard = found.filter { ticket != nil && $0.ticketKey == ticket }
+            .map { GoToMenu.Row(id: "place " + $0.id, title: $0.title, detail: $0.whereabouts, section: ticket, isDirty: $0.changedFiles > 0, action: .place($0.target)) }
+        let hasGroups = !words.isEmpty || !layers.isEmpty || !sameCard.isEmpty
+        let places = sameCard + found.filter { ticket == nil || $0.ticketKey != ticket }
+            .map { GoToMenu.Row(id: "place " + $0.id, title: $0.title, detail: $0.target.repo, section: hasGroups ? "Go to" : nil, isDirty: $0.changedFiles > 0, action: .place($0.target)) }
         guard !words.isEmpty else { return layers + places }
         let files: [GoToMenu.Row] = isUncommitted
             ? files.filter { matches($0.path) }.map {
@@ -61,6 +66,11 @@ extension DiffSession {
 
     private static let commitsInGoTo = 8
 
+    private var ticketKey: String? { TicketKey.of(title: details?.title ?? pullRequest?.title, branch: branch) }
+
+    /// Nil when all that's known is the commit the branch was cut from.
+    private var baseName: String? { baseRef.flatMap { $0.hasPrefix("refs/") ? FilePath.name($0) : nil } }
+
     private func scopeRows(_ matches: (String) -> Bool) -> [GoToMenu.Row] {
         var rows: [GoToMenu.Row] = []
         if target.isEditable {
@@ -71,7 +81,7 @@ extension DiffSession {
         if !own.isEmpty {
             rows.append(GoToMenu.Row(id: "everything", title: everythingTitle, detail: plural(max(own.count, details?.commitCount ?? 0), "commit"), action: .scope(.everything)))
         }
-        let base = own.isEmpty ? "Commits" : "Before this, on \(baseRef.map(FilePath.name) ?? "the base branch")"
+        let base = own.isEmpty ? "Commits" : "Before this, on \(baseName ?? "the base branch")"
         return rows.filter { matches($0.title) } + commitRows(own, matches, section: "Commits")
             + commitRows(history.filter { !$0.isOwn }, matches, section: base)
     }
@@ -115,7 +125,12 @@ extension DiffSession {
     func handle(_ key: KeyCombo?, isEscape: Bool = false, isTyping: Bool = false) -> Bool {
         if isEscape { return escape() }
         guard let key else { return false }
-        let command = settings.shortcuts.command(for: key)
+        let command = settings.shortcuts.command(pressing: key)
+        // Nothing open gets in the way of these: stashes show code too.
+        if let command, [.largerCode, .smallerCode].contains(command), key.isStrong || !isTyping {
+            perform(command)
+            return true
+        }
         if [.scope, .goTo, .shortcuts].contains(overlay) {
             switch key.text {
             case "↓": moveMenu(by: 1)
@@ -147,7 +162,7 @@ extension DiffSession {
             return true
         }
         // Italic in a reply, and the way out everywhere else.
-        if isTyping, overlay == .pullRequest, ["⌘I", "⌘B", "⌘E", "⌘↩"].contains(key.text) { return false }
+        if isTyping, overlay == .pullRequest || overlay == .review, ["⌘I", "⌘B", "⌘E", "⌘↩"].contains(key.text) { return false }
         if overlay == .pullRequest, !isTyping, let command, [.olderCommit, .newerCommit].contains(command) {
             stepStack(up: command == .newerCommit)
             return true
@@ -159,6 +174,10 @@ extension DiffSession {
             }
             guard let command, command.opensOverlay || (command == .undoLast && !isTyping), !isTyping || key.isStrong else { return false }
             perform(command)
+            return true
+        }
+        if isTyping, isTypingFind, ["↩", "⇧↩"].contains(key.text) {
+            stepMatch(by: key.text == "↩" ? 1 : -1)
             return true
         }
         if key.text == "Space", !isTyping {
@@ -184,6 +203,8 @@ extension DiffSession {
             isSyncOpen = false
         } else if isWritingMessage {
             messageFocus += 1
+        } else if find != nil {
+            closeFind()
         } else if toast != nil {
             toast = nil
         } else {
@@ -194,5 +215,5 @@ extension DiffSession {
 }
 
 private extension DiffCommand {
-    var opensOverlay: Bool { [.scopes, .goTo, .shortcuts, .stashes, .pullRequest, .reviewers].contains(self) }
+    var opensOverlay: Bool { [.scopes, .goTo, .shortcuts, .stashes, .pullRequest, .review, .reviewers].contains(self) }
 }

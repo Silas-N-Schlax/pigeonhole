@@ -573,7 +573,10 @@ public final class AppState {
     public func checkout(for item: BoardItem) -> Checkout? {
         switch item {
         case .pullRequest(let pr):
-            return checkouts.first { pr.isFrom(Self.key($0), isDefault: $0.isDefaultBranch, viewer: viewer) }
+            let matches = checkouts.filter { pr.isFrom(Self.key($0), isDefault: $0.isDefaultBranch, viewer: viewer) }
+            // A clone and a worktree can both have it. Yours is the one
+            // you last saved something in.
+            return matches.filter { $0.changedFiles > 0 }.max { ($0.changedAt ?? .distantPast) < ($1.changedAt ?? .distantPast) } ?? matches.first
         case .branch(let branch):
             let matches = checkouts.filter { Self.key($0) == branch.key }
             return matches.first { $0.directory == branch.directory } ?? matches.first

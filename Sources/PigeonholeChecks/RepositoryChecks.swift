@@ -12,6 +12,23 @@ private func refuses(_ needle: String, _ body: () async throws -> Void, line: In
     }
 }
 
+/// `parent` is out, two commits past `main`.
+private func stackedRepo() throws -> ScratchRepo {
+    let scratch = try ScratchRepo()
+    try scratch.write("a.txt", "a\n")
+    try scratch.commit("Start")
+    try scratch.sh("switch", "-q", "-c", "parent")
+    for name in ["one", "two"] {
+        try scratch.write("\(name).txt", "\(name)\n")
+        try scratch.commit(name)
+    }
+    return scratch
+}
+
+private func ownSubjects(_ scratch: ScratchRepo, _ base: String?) async throws -> [String] {
+    try await scratch.repo.history(base: base).filter(\.isOwn).map(\.subject)
+}
+
 @MainActor
 func repositoryChecks() async {
     await check("status reads staged, unstaged, new, renamed and deleted files, odd names included") {
@@ -370,6 +387,60 @@ func repositoryChecks() async {
         expect(first.map(\.path) == ["a.txt"] && first[0].status == .added, "the root commit has a diff")
     }
 
+    await check("a new branch cut from another branch has nothing of its own") {
+        let scratch = try stackedRepo()
+        defer { scratch.remove() }
+        try scratch.sh("switch", "-q", "-c", "fresh")
+        let base = await scratch.repo.forkRef(of: "fresh")
+        expect(try await ownSubjects(scratch, base) == [], "\(try await ownSubjects(scratch, base))")
+    }
+
+    await check("a branch cut from another by name follows it, and keeps its own commits") {
+        let scratch = try stackedRepo()
+        defer { scratch.remove() }
+        try scratch.sh("switch", "-q", "-c", "fresh", "parent")
+        try scratch.write("mine.txt", "mine\n")
+        try scratch.commit("Mine")
+        let base = await scratch.repo.forkRef(of: "fresh")
+        expect(base == "refs/heads/parent", "\(base ?? "nil")")
+        expect(try await ownSubjects(scratch, base) == ["Mine"], "\(try await ownSubjects(scratch, base))")
+    }
+
+    await check("a branch with children still owns its commits") {
+        let scratch = try stackedRepo()
+        defer { scratch.remove() }
+        try scratch.sh("switch", "-q", "-c", "child")
+        try scratch.sh("switch", "-q", "parent")
+        let base = await scratch.repo.forkRef(of: "parent")
+        expect(base == "refs/heads/main", "\(base ?? "nil")")
+    }
+
+    await check("commits made on main by mistake go with the branch you move them to") {
+        let origin = try ScratchRepo(bare: true)
+        defer { origin.remove() }
+        let scratch = try ScratchRepo(clonedFrom: origin)
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "a\n")
+        try scratch.commit("Start")
+        try scratch.sh("push", "-q", "-u", "origin", "HEAD:main")
+        try scratch.write("b.txt", "b\n")
+        try scratch.commit("Mine")
+        try scratch.sh("switch", "-q", "-c", "topic")
+        let base = await scratch.repo.forkRef(of: "topic")
+        expect(base == "refs/remotes/origin/main", "\(base ?? "nil")")
+    }
+
+    await check("someone else's branch, checked out here, owns all its commits") {
+        let origin = try stackedRepo()
+        defer { origin.remove() }
+        try origin.sh("switch", "-q", "main")
+        let scratch = try ScratchRepo(clonedFrom: origin)
+        defer { scratch.remove() }
+        try scratch.sh("switch", "-q", "parent")
+        let base = await scratch.repo.forkRef(of: "parent")
+        expect(base == "refs/remotes/origin/main", "\(base ?? "nil")")
+    }
+
     await check("a conflicted pull says so, blocks discarding, and commits once sorted out") {
         let origin = try ScratchRepo(bare: true)
         defer { origin.remove() }
@@ -421,6 +492,84 @@ func repositoryChecks() async {
         try await undo?()
         let folders = try await Repository(directory: found[1].directory).gitFolders()
         expect(folders.count == 2, "a worktree has two git folders to watch")
+    }
+
+    await check("a worktree on a pushed commit goes by that commit's branch") {
+        let origin = try ScratchRepo(bare: true)
+        let scratch = try ScratchRepo(clonedFrom: origin)
+        let tree = scratch.url.path + "-tree"
+        defer {
+            [origin, scratch].forEach { $0.remove() }
+            try? FileManager.default.removeItem(atPath: tree)
+        }
+        try scratch.write("a.txt", "a\n")
+        try scratch.commit("first")
+        try scratch.sh("push", "-q", "origin", "main")
+        for name in ["lower", "upper"] {
+            try scratch.sh("switch", "-q", "-c", name)
+            try scratch.write("\(name).txt", "1\n")
+            try scratch.commit(name)
+            try scratch.sh("push", "-q", "origin", name)
+        }
+        try scratch.sh("switch", "-q", "main")
+        try scratch.sh("worktree", "add", "-q", "--detach", tree, "origin/upper")
+        try Data("b\n".utf8).write(to: URL(fileURLWithPath: tree + "/b.txt"))
+        func listed() async -> [String] {
+            await Checkout.all(of: scratch.url, owner: "me", repo: "a").map { "\($0.branch) \($0.changedFiles)" }
+        }
+        expect(await listed() == ["main 0", "upper 1"], "the nearest branch: \(await listed())")
+        let folder = Repository(directory: URL(fileURLWithPath: tree))
+        expect(try await folder.status().branch == nil, "still no branch to commit to")
+
+        try scratch.sh("-C", tree, "add", "b.txt")
+        try scratch.sh("-C", tree, "commit", "-q", "-m", "Not pushed")
+        expect(await listed() == ["main 0", "upper 0"], "commits on top: \(await listed())")
+
+        try scratch.sh("switch", "-q", "-c", "other", "lower")
+        try scratch.write("other.txt", "1\n")
+        try scratch.commit("Older")
+        try scratch.write("other.txt", "2\n")
+        try scratch.commit("Newer")
+        try scratch.sh("push", "-q", "origin", "other")
+        try scratch.sh("switch", "-q", "main")
+        try scratch.sh("-C", tree, "checkout", "-q", "--detach", "origin/other~1")
+        expect(await listed() == ["main 0"], "not the older branch underneath: \(await listed())")
+
+        try scratch.sh("-C", tree, "checkout", "-q", "--detach", "origin/main")
+        expect(await listed() == ["main 0"], "nobody's branch on main: \(await listed())")
+    }
+
+    check("a short diff takes its missing lines from the file, first, middle and last") {
+        let short = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -4,3 +4,4 @@\n line 4\n-line 5\n+five\n+and a half\n line 6\n@@ -20,2 +21,1 @@\n line 20\n-line 21\n"
+        let file = DiffParser.parse(Data(short.utf8))[0]
+        let after = (1...30).filter { $0 != 21 }.map { $0 == 5 ? "five\nand a half\n" : "line \($0)\n" }.joined()
+        let whole = file.filled(from: Data(after.utf8))
+        expect(whole?.isWhole == true && whole?.changes == file.changes, "same changes, no gaps")
+        expect(whole?.lineCount == 32, "\(whole?.lineCount ?? 0) lines")
+        guard case .context(let last)? = whole?.segments.last else { return expect(false, "ends on what follows") }
+        expect(last.last?.text == "line 30" && last.last?.old == 30 && last.last?.new == 30, "both numbers: \(String(describing: last.last))")
+    }
+
+    check("a file that has moved on since the diff doesn't fill it") {
+        let short = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2 +2 @@\n-line 2\n+two\n"
+        let file = DiffParser.parse(Data(short.utf8))[0]
+        expect(file.filled(from: Data("line 1\nzwei\nline 3\n".utf8)) == nil, "another version")
+        expect(file.filled(from: Data("line 1\n".utf8)) == nil, "too short")
+    }
+
+    await check("one huge file doesn't cost the others their whole view") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("big.txt", String(repeating: String(repeating: "x", count: 99) + "\n", count: 70_000))
+        try scratch.write("small.txt", lines(1...40))
+        try scratch.commit("Start")
+        let start = try scratch.sh("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        try scratch.write("big.txt", String(repeating: String(repeating: "x", count: 99) + "\n", count: 70_000) + "end\n")
+        try scratch.write("small.txt", lines(1...40, changing: [20: "twenty"]))
+        try scratch.commit("Edit")
+        let files = try await scratch.repo.diff(from: start)
+        expect(files.map(\.path) == ["big.txt", "small.txt"] && files.map(\.isWhole) == [false, true], "\(files.map(\.isWhole))")
+        expect(files.last?.lineCount == 41, "\(files.last?.lineCount ?? 0)")
     }
 
     check("GitHub's short diffs keep the gaps, renames, binaries and quoted names") {

@@ -30,7 +30,7 @@ struct DiffServices {
     var drafts = DraftStore()
 }
 
-public enum DiffOverlay: Equatable { case scope, goTo, stashes, pullRequest, reviewers, shortcuts }
+public enum DiffOverlay: Equatable { case scope, goTo, stashes, pullRequest, review, reviewers, shortcuts }
 
 /// What a window is looking at. The page is the same for all of them.
 public enum DiffScope: Hashable, Sendable {
@@ -71,6 +71,14 @@ public final class DiffSession: Identifiable {
     @ObservationIgnored private var mergeCheck: Task<Void, Never>?
     var baseRef: String?
     var mergeBase: String?
+    /// What the history was last read at. Staging moves none of it, and
+    /// skipping the read is most of what makes staging quick.
+    private struct HistoryMark: Equatable {
+        let branch: String?, head: String?, refs: String, base: String?
+    }
+    @ObservationIgnored private var historyMark: HistoryMark?
+    /// For checks.
+    @ObservationIgnored private(set) var historyReads = 0
     /// Nil until the first look at the repo is done.
     var hasLoaded = false
 
@@ -87,6 +95,11 @@ public final class DiffSession: Identifiable {
     }
     var isSyncOpen = false
     var menu = GoToMenu()
+    /// The search box over the code, while it's open.
+    var find: CodeFind?
+    var isTypingFind = false
+    @ObservationIgnored var findTask: Task<Void, Never>?
+    @ObservationIgnored let reader = CodeReader()
     var selectedStash: Stash.ID?
     var stashPane = DiffPaneModel()
     @ObservationIgnored var stashTask: Task<Void, Never>?
@@ -117,6 +130,10 @@ public final class DiffSession: Identifiable {
     /// The commits you were looking at when you said to merge.
     @ObservationIgnored var stackHeads: [String] = []
     @ObservationIgnored private var stackTask: Task<Void, Never>?
+
+    /// The commit you were looking at when you started a review, so a push
+    /// that lands while you write isn't part of what you approve.
+    @ObservationIgnored var reviewHead = ""
 
     // MARK: Reviewers
 
@@ -154,6 +171,11 @@ public final class DiffSession: Identifiable {
     /// A file to jump to once the pane has it.
     @ObservationIgnored var wantedPath: String?
     @ObservationIgnored var cachedDiffs: [String: [FileDiff]] = [:]
+    /// Which of GitHub's diffs have had their missing lines put back.
+    @ObservationIgnored var filledDiffs: Set<String> = []
+    /// Lines on their way from GitHub. A refresh meanwhile waits for them
+    /// rather than asking again.
+    @ObservationIgnored var filling: [String: Task<[String: String], Error>] = [:]
     @ObservationIgnored public var onToggleFullScreen: (() -> Void)?
     /// Shows somewhere else in this same window. Given a stack, it opens on
     /// the PR with that beside it.
@@ -171,7 +193,7 @@ public final class DiffSession: Identifiable {
     }
 
     /// The branch that's out right now, which a terminal may have switched.
-    public var branch: String { isDetached ? "detached HEAD" : target.isEditable ? status?.branch ?? target.branch : target.branch }
+    public var branch: String { target.isEditable ? status?.branchLabel ?? target.branch : target.branch }
 
     /// A commit is checked out instead of a branch.
     var isDetached: Bool { target.isEditable && status != nil && status?.branch == nil }
@@ -182,6 +204,9 @@ public final class DiffSession: Identifiable {
     }
 
     var viewer: Person { services.viewer() }
+
+    /// The branch this PR goes into, once GitHub has said.
+    var mergesInto: String? { pullRequest == nil ? nil : details?.base }
 
     var isOnDefaultBranch: Bool { baseRef.map { $0.hasSuffix("/" + branch) } ?? target.isDefaultBranch }
 
@@ -266,30 +291,29 @@ public final class DiffSession: Identifiable {
             return
         }
         do {
-            let fresh = target.isEditable ? try await repository.status() : nil
-            if let fresh, details != nil, fresh.branch != detailsBranch { forgetDetails() }
-            let ref = target.isEditable ? "HEAD" : await repository.reference(for: target.branch)
-            let base = await repository.baseRef(named: details?.base)
-            let fork = base == nil ? nil : await repository.mergeBase(base!, ref)
-            let commits = try await repository.history(of: ref, base: base)
-            if target.isEditable {
-                let (found, state) = (try await repository.stashes(), try await repository.syncState(branch: fresh?.branch))
-                if found != stashes {
-                    stashes = found
-                    if overlay == .stashes, stash == nil { select(found.first) }
-                }
-                if state != sync { sync = state }
+            let (isEditable, needsDraft) = (target.isEditable, message.isEmpty)
+            async let current = isEditable ? repository.status() : nil
+            async let kept = isEditable ? repository.stashes() : []
+            async let pointers = repository.refs()
+            async let merging = needsDraft ? repository.mergeMessage() : nil
+            let (fresh, found, refs, draft) = (try await current, try await kept, try await pointers, await merging)
+            if let fresh, details != nil, fresh.branchLabel != detailsBranch { forgetDetails() }
+            if found != stashes {
+                stashes = found
+                if overlay == .stashes, stash == nil { select(found.first) }
             }
-            baseRef = base
-            mergeBase = fork
-            if commits != history { history = commits }
-            if message.isEmpty, let draft = await repository.mergeMessage() { message = draft }
+            let mark = HistoryMark(branch: fresh?.branch, head: fresh?.head, refs: refs, base: details?.base)
+            if mark != historyMark {
+                try await readHistory(on: fresh?.branch)
+                historyMark = mark
+            }
+            if message.isEmpty, let draft { message = draft }
             if fresh != status {
                 let old = status
                 status = fresh
                 keepSelection(from: old)
-                if old != nil, old?.fileCount != fresh?.fileCount || old?.branch != fresh?.branch { services.didChange() }
-                if old != nil, old?.branch != fresh?.branch { Task { await loadDetails() } }
+                if old != nil, old?.fileCount != fresh?.fileCount || old?.branchLabel != fresh?.branchLabel { services.didChange() }
+                if old != nil, old?.branchLabel != fresh?.branchLabel { Task { await loadDetails() } }
             }
             // With nothing to commit, the work itself is worth opening on.
             if !hasLoaded, isUncommitted, status?.isClean == true, !ownCommits.isEmpty { scope = .everything }
@@ -300,6 +324,26 @@ public final class DiffSession: Identifiable {
             hasLoaded = true
             show(error)
         }
+    }
+
+    private func readHistory(on current: String?) async throws {
+        guard let repository else { return }
+        historyReads += 1
+        let isEditable = target.isEditable
+        let ref = isEditable ? "HEAD" : await repository.reference(for: target.branch)
+        async let state = isEditable ? repository.syncState(branch: current) : SyncState()
+        let base: String? = if details == nil, let name = isEditable ? current : target.branch {
+            await repository.forkRef(of: name)
+        } else {
+            await repository.baseRef(named: details?.base)
+        }
+        async let fork = base == nil ? nil : repository.mergeBase(base!, ref)
+        async let past = repository.history(of: ref, base: base)
+        let (commits, shared, synced) = (try await past, await fork, try await state)
+        baseRef = base
+        mergeBase = shared
+        if commits != history { history = commits }
+        if synced != sync { sync = synced }
     }
 
     func checkForUpdates(quietly: Bool) async {
@@ -323,7 +367,7 @@ public final class DiffSession: Identifiable {
         (details, stack) = (nil, nil)
         mergeCheck?.cancel()
         stackTask?.cancel()
-        if overlay == .pullRequest { overlay = nil }
+        if overlay == .pullRequest || overlay == .review { overlay = nil }
         (isConfirmingMerge, isMergeMenuOpen) = (false, false)
     }
 
@@ -372,6 +416,7 @@ public final class DiffSession: Identifiable {
             if case .gitHub = target.source {
                 history = fresh.commits
                 cachedDiffs["pr"] = nil
+                filledDiffs.remove("pr")
                 keepScope()
             }
             showPane()
@@ -451,8 +496,8 @@ public final class DiffSession: Identifiable {
         if history.indices.contains(next) { look(at: .commit(history[next].id)) }
     }
 
-    /// The entire PR, or back to what's uncommitted if that's showing. With
-    /// no commits of its own, a branch shows its latest one instead.
+    /// The entire PR, or back to what's uncommitted if that's showing. The
+    /// default branch shows its latest commit instead.
     func toggleEverything() {
         look(at: scope == .everything || (ownCommits.isEmpty && !isUncommitted) ? .uncommitted : .everything)
     }
@@ -470,10 +515,14 @@ public final class DiffSession: Identifiable {
         return history.first { $0.id == id }
     }
 
-    /// The branch as a whole only means something once it has commits.
+    /// Cut from somewhere, with no commits of its own yet.
+    var isEmptyBranch: Bool { baseRef != nil && ownCommits.isEmpty && !isDetached && !isOnDefaultBranch }
+
+    /// The default branch has no commits of its own, so its latest stands
+    /// in. On a new branch that would be someone else's work.
     private func keepScope() {
         guard !isUncommitted, pickedCommit == nil else { return }
-        if ownCommits.isEmpty, let first = history.first {
+        if ownCommits.isEmpty, !isEmptyBranch, let first = history.first {
             scope = .commit(first.id)
         } else {
             scope = .everything
@@ -505,6 +554,7 @@ public final class DiffSession: Identifiable {
         await reload()
         await paneToLoad()
         await colorTask?.value
+        await findTask?.value
         await stackTask?.value
     }
 

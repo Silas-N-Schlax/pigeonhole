@@ -26,8 +26,12 @@ extension DiffSession {
         case .pull: pull()
         case .stashes: if target.isEditable { toggle(.stashes) }
         case .pullRequest: if pullRequest != nil { toggle(.pullRequest) }
+        case .review: if canReview { toggle(.review) }
         case .reviewers: if canAskReviewers { toggle(.reviewers) }
         case .goTo: toggle(.goTo)
+        case .find: openFind()
+        case .nextMatch: stepMatch(by: 1)
+        case .previousMatch: stepMatch(by: -1)
         case .scopes: toggle(.scope)
         case .changes: look(at: .uncommitted)
         case .history: toggleEverything()
@@ -37,10 +41,13 @@ extension DiffSession {
             settings.showsWholeFile.toggle()
             pane.layout.opened = []
             relayout()
+            if repository == nil { showPane() }
         case .sideBySide:
             settings.isSplit.toggle()
             relayout()
         case .wrap: settings.wraps.toggle()
+        case .largerCode: settings.changeCodeSize(by: 1)
+        case .smallerCode: settings.changeCodeSize(by: -1)
         case .fullScreen: onToggleFullScreen?()
         case .settings: services.openSettings()
         case .shortcuts: toggle(.shortcuts)
@@ -55,6 +62,7 @@ extension DiffSession {
         menu = GoToMenu()
         (isMergeMenuOpen, isConfirmingMerge) = (false, false)
         if self.overlay == .pullRequest { Task { await loadDetails() } }
+        if self.overlay == .review { reviewHead = details?.headCommit ?? "" }
         if self.overlay == .reviewers {
             leadingReviewers = Set(pickedReviewers.map(\.id))
             Task { await loadReviewers() }
@@ -187,7 +195,7 @@ extension DiffSession {
             if !isWritingMessage { messageFocus += 1 }
             return
         }
-        let branch = branch
+        let branch = isDetached ? "detached HEAD" : branch
         enqueue { [weak self] in
             let undo = try await repository.commit(text)
             self?.message = ""

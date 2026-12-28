@@ -15,11 +15,11 @@ public struct CodeStyle: Equatable {
 
     /// The font VS Code uses, or else the one picked for the app.
     @MainActor
-    init(theme: Theme, typography: Typography, families: [String]? = nil) {
+    init(theme: Theme, typography: Typography, families: [String]? = nil, codeSize: CGFloat = AppConfig.Diff.codeSize) {
         let families = families ?? Self.editorFamilies
         self.theme = theme
         let scale = typography.size.scale
-        let size = AppConfig.Diff.codeSize * scale
+        let size = codeSize * scale
         let picked: String? = if case .named(let family) = typography.preset.mono { family } else { nil }
         let manager = NSFontManager.shared
         font = (families + [picked].compactMap { $0 }).lazy
@@ -28,7 +28,7 @@ public struct CodeStyle: Equatable {
         numberFont = .monospacedDigitSystemFont(ofSize: 11 * scale, weight: .regular)
         labelFont = .systemFont(ofSize: 12 * scale)
         labelBold = .systemFont(ofSize: 13 * scale, weight: .semibold)
-        lineHeight = (AppConfig.Diff.codeLineHeight * scale).rounded()
+        lineHeight = (AppConfig.Diff.codeLineHeight * scale * codeSize / AppConfig.Diff.codeSize).rounded()
         columnWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
     }
 
@@ -39,6 +39,9 @@ public struct CodeStyle: Equatable {
     var removedFill: NSColor { blend(theme.tag(0).dot, 0.13) }
     var addedMark: NSColor { blend(theme.good, theme.isDark ? 0.45 : 0.32) }
     var removedMark: NSColor { blend(theme.tag(0).dot, theme.isDark ? 0.42 : 0.26) }
+
+    var matchFill: NSColor { blend(theme.tag(2).dot, theme.isDark ? 0.55 : 0.6) }
+    var otherMatchFill: NSColor { blend(theme.tag(2).dot, theme.isDark ? 0.3 : 0.35) }
 
     private func blend(_ color: Color, _ amount: CGFloat) -> NSColor {
         let base = theme.windowColor

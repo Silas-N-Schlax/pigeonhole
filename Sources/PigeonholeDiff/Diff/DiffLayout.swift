@@ -85,16 +85,12 @@ public struct DiffLayout: Equatable, Sendable {
                         add(split ? .pair(cell, cell) : .line(cell))
                     }
                 }
-                let before = place == 0 ? 0 : Self.nearby
-                let after = place == file.segments.count - 1 ? 0 : Self.nearby
-                let key = "\(file.path):\(lines[0].new ?? 0)"
-                // A fold saving a line or two isn't worth the click.
-                if showsWholeFile || opened.contains(key) || lines.count <= before + after + 2 {
-                    show(lines)
+                if let fold = fold(in: lines, at: place, of: file) {
+                    show(lines[..<fold.hidden.lowerBound])
+                    add(.fold(key: fold.key, count: fold.hidden.count))
+                    show(lines[fold.hidden.upperBound...])
                 } else {
-                    show(lines.prefix(before))
-                    add(.fold(key: key, count: lines.count - before - after))
-                    show(lines.suffix(after))
+                    show(lines)
                 }
             case .change(let change):
                 let (removed, added) = Self.cells(for: change)
@@ -108,6 +104,27 @@ public struct DiffLayout: Equatable, Sendable {
             }
         }
         return rows
+    }
+
+    /// Which of these unchanged lines are folded away, if any are.
+    private func fold(in lines: [DiffLine], at place: Int, of file: FileDiff) -> (key: String, hidden: Range<Int>)? {
+        let before = place == 0 ? 0 : Self.nearby
+        let after = place == file.segments.count - 1 ? 0 : Self.nearby
+        let key = "\(file.path):\(lines[0].new ?? 0)"
+        // A fold saving a line or two isn't worth the click.
+        guard !showsWholeFile, !opened.contains(key), lines.count > before + after + 2 else { return nil }
+        return (key, before..<(lines.count - after))
+    }
+
+    /// The fold to open to see a match, or nil when it's already showing.
+    public func fold(hiding match: FindMatch, in files: [FileDiff]) -> String? {
+        guard !match.isOld, files.indices.contains(match.file) else { return nil }
+        let file = files[match.file]
+        for (place, segment) in file.segments.enumerated() {
+            guard case .context(let lines) = segment, let index = lines.firstIndex(where: { $0.new == match.line }) else { continue }
+            return fold(in: lines, at: place, of: file).flatMap { $0.hidden.contains(index) ? $0.key : nil }
+        }
+        return nil
     }
 
     static func cells(for change: Change) -> (removed: [DiffCell], added: [DiffCell]) {

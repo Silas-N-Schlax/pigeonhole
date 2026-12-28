@@ -16,6 +16,8 @@ public final class DiffSettings {
     public var showsWholeFile: Bool { didSet { defaults.set(showsWholeFile, forKey: Keys.showsWholeFile) } }
     public var isSplit: Bool { didSet { defaults.set(isSplit, forKey: Keys.isSplit) } }
     public var wraps: Bool { didSet { defaults.set(wraps, forKey: Keys.wraps) } }
+    /// Points, for the code alone. The app's text size goes on top.
+    public private(set) var codeSize: CGFloat { didSet { defaults.set(Double(codeSize), forKey: Keys.codeSize) } }
     public private(set) var shortcuts: ShortcutMap { didSet { defaults.set(shortcuts.saved, forKey: Keys.shortcuts) } }
     /// Who you ask for reviews in each repo. Nobody until you pick.
     public private(set) var reviewers: [String: [ReviewerChoice]] {
@@ -34,7 +36,7 @@ public final class DiffSettings {
     private enum Keys {
         static let click = "diffClick", mergeMethod = "diffMergeMethod", showsWholeFile = "diffShowsWholeFile"
         static let isSplit = "diffIsSplit", wraps = "diffWraps", shortcuts = "diffShortcuts", hotKey = "diffHotKey"
-        static let reviewers = "diffReviewers"
+        static let reviewers = "diffReviewers", codeSize = "diffCodeSize"
     }
 
     init(_ defaults: UserDefaults) {
@@ -44,10 +46,17 @@ public final class DiffSettings {
         showsWholeFile = defaults.object(forKey: Keys.showsWholeFile) as? Bool ?? true
         isSplit = defaults.bool(forKey: Keys.isSplit)
         wraps = defaults.bool(forKey: Keys.wraps)
+        codeSize = Self.fit((defaults.object(forKey: Keys.codeSize) as? Double).map { CGFloat($0) } ?? AppConfig.Diff.codeSize)
         shortcuts = ShortcutMap(saved: defaults.dictionary(forKey: Keys.shortcuts) as? [String: String] ?? [:])
         reviewers = defaults.data(forKey: Keys.reviewers)
             .flatMap { try? JSONDecoder().decode([String: [ReviewerChoice]].self, from: $0) } ?? [:]
         hotKey = defaults.data(forKey: Keys.hotKey).flatMap { try? JSONDecoder().decode(HotKey.self, from: $0) } ?? .diffWindows
+    }
+
+    func changeCodeSize(by points: CGFloat) { codeSize = Self.fit(codeSize + points) }
+
+    private static func fit(_ size: CGFloat) -> CGFloat {
+        min(max(size, AppConfig.Diff.codeSizes.lowerBound), AppConfig.Diff.codeSizes.upperBound)
     }
 
     func toggle(_ choice: ReviewerChoice, in repo: String) {

@@ -27,9 +27,9 @@ public struct Checkout: Identifiable, Equatable, Sendable {
 
     public var id: String { directory.path }
 
-    /// Reads `git worktree list --porcelain`, skipping the bare, detached
-    /// and missing ones: none of them has a branch you could commit to.
-    static func worktrees(_ text: String) -> [(directory: URL, branch: String)] {
+    /// Reads `git worktree list --porcelain`, skipping the bare and
+    /// missing ones. A detached one has no branch.
+    static func worktrees(_ text: String) -> [(directory: URL, branch: String?)] {
         text.components(separatedBy: "\n\n").compactMap { block in
             var (path, branch): (String?, String?)
             for line in block.split(separator: "\n") {
@@ -37,7 +37,7 @@ public struct Checkout: Identifiable, Equatable, Sendable {
                 if line.hasPrefix("branch refs/heads/") { branch = String(line.dropFirst(18)) }
                 if line == "bare" || line.hasPrefix("prunable") { return nil }
             }
-            guard let path, let branch else { return nil }
+            guard let path else { return nil }
             return (URL(fileURLWithPath: path, isDirectory: true), branch)
         }
     }
@@ -56,14 +56,15 @@ public struct Checkout: Identifiable, Equatable, Sendable {
         let base = await repository.baseRef().map(Self.branchName)
         var found: [Checkout] = []
         for tree in worktrees(list) {
-            guard let status = try? await Repository(directory: tree.directory).status() else { continue }
+            guard let status = try? await Repository(directory: tree.directory).status(),
+                  let branch = tree.branch ?? status.detachedFrom else { continue }
             let dates = (status.staged + status.work).compactMap { file -> Date? in
                 let path = tree.directory.appendingPathComponent(file.path).path
                 return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
             }
             found.append(Checkout(
-                directory: tree.directory, owner: owner, repo: repo, branch: tree.branch,
-                isDefaultBranch: tree.branch == base, changedFiles: status.fileCount,
+                directory: tree.directory, owner: owner, repo: repo, branch: branch,
+                isDefaultBranch: branch == base, changedFiles: status.fileCount,
                 changedAt: dates.max()
             ))
         }

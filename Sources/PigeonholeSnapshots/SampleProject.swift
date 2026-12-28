@@ -247,6 +247,7 @@ struct SampleProject {
 struct SampleReview: GitHubClient {
     var isReady = false
     var isDraft = false
+    var author = "you"
     var stack: PullRequestStack?
 
     func fetchStack(owner: String, repo: String, number: Int) async throws -> PullRequestStack? { stack }
@@ -262,7 +263,10 @@ struct SampleReview: GitHubClient {
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails {
         func hours(_ count: Double) -> Date { Date().addingTimeInterval(-count * 3_600) }
         let (you, priya, marcus) = (Person(login: "you"), Person(login: "Priya"), Person(login: "Marcus"))
-        let threads = [
+        var threads = [
+            CommentThread(id: "r1", comments: [
+                Comment(id: "r1", author: priya, body: "This is so close :tada: Two things before it goes out.", date: hours(25)),
+            ]),
             CommentThread(id: "t1", path: "app/views/events/show.html.erb", line: 4, snippet: "<% if @event.menu&.published? %>", canReply: true, canResolve: true, comments: [
                 Comment(id: "1", author: priya, body: "Could we show a short note when the menu **isn’t published yet**? Right now the space is just empty, so organizers think it broke.", date: hours(26)),
             ]),
@@ -274,14 +278,24 @@ struct SampleReview: GitHubClient {
                 Comment(id: "4", author: marcus, body: "Tried this on my phone and the cards run off the right edge:\n\n- iPhone 15, Safari\n- Only with long item names", date: hours(20)),
             ]),
         ]
-        return PullRequestDetails(
+        let hunks = [
+            "t1": "@@ -1,3 +1,5 @@\n <h1><%= @event.name %></h1>\n <p><%= @event.venue.name %></p>\n+\n+<% if @event.menu&.published? %>",
+            "t2": "@@ -2,3 +2,4 @@ class Event < ApplicationRecord\n   belongs_to :organizer\n   belongs_to :venue\n   has_many :tickets\n+  has_one :menu, dependent: :destroy",
+        ]
+        for (index, thread) in threads.enumerated() where hunks[thread.id] != nil {
+            threads[index].review = "r1"
+            threads[index].excerpt = ExcerptLine.excerpt(of: hunks[thread.id]!)
+        }
+        var details = PullRequestDetails(
             id: "pr", number: number, title: "Event menus", body: SampleStack.body,
-            url: URL(string: "https://github.com/northwind/web/pull/138")!, isDraft: isDraft, createdAt: hours(72), author: you, base: stack == nil ? "main" : "item-prices", head: "event-menus", headCommit: "a",
+            url: URL(string: "https://github.com/northwind/web/pull/138")!, isDraft: isDraft, createdAt: hours(72), author: Person(login: author), base: stack == nil ? "main" : "item-prices", head: "event-menus", headCommit: "a",
             mergeState: isReady ? "CLEAN" : "BLOCKED", reviewDecision: isReady ? .approved : .changesRequested,
             reviewers: isDraft ? [] : isReady ? [Reviewer(person: priya, verdict: .approved), Reviewer(person: marcus, verdict: .approved)]
                 : [Reviewer(person: priya, verdict: .changesRequested), Reviewer(person: marcus, verdict: .waiting)],
             threads: isDraft ? [] : isReady ? threads.map { var done = $0; done.isResolved = true; return done } : threads, commitCount: 3, additions: 214, deletions: 12
         )
+        if !isDraft { details.reviews = [PullRequestReview(id: "r1", author: priya, date: hours(25), verdict: isReady ? .approved : .changesRequested)] }
+        return details
     }
 }
 

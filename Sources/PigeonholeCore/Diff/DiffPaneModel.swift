@@ -22,7 +22,7 @@ struct DiffPaneModel {
     var failure: String?
 
     struct Reveal: Equatable {
-        enum Place: Equatable { case top, change(ChangeRef), file(Int) }
+        enum Place: Equatable { case top, change(ChangeRef), file(Int), match(FindMatch) }
 
         let place: Place
         let id: Int
@@ -70,11 +70,15 @@ extension DiffSession {
             pane.isLoading = false
             pane.failure = nil
             let isNew = pane.key != key
-            guard isNew || files != pane.files || pane.layout.showsHeaders != showsHeaders else { return jumpToWanted() }
+            guard isNew || files != pane.files || pane.layout.showsHeaders != showsHeaders else {
+                jumpToWanted()
+                return await fillIn()
+            }
             if isNew {
                 pane.layout.opened = []
                 pane.fresh = [:]
                 pane.styles = [:]
+                find?.forget()
             } else if isUncommitted {
                 markFresh(files)
             }
@@ -95,7 +99,9 @@ extension DiffSession {
                 if isUncommitted, let current = pane.current { pane.show(.change(current)) } else { pane.show(.top) }
             }
             jumpToWanted()
+            lookAgain()
             recolor()
+            await fillIn(isOpening: isNew)
         } catch {
             guard !Task.isCancelled else { return }
             pane.isLoading = false
@@ -104,8 +110,53 @@ extension DiffSession {
             // reload already on its way will pick another.
             if isUncommitted, let file, !FileManager.default.fileExists(atPath: path(of: file)?.path ?? "") { return }
             // What was here before belongs to something else.
-            if pane.key != key { (pane.key, pane.files, pane.rows, pane.current) = (key, [], [], nil) }
+            if pane.key != key {
+                (pane.key, pane.files, pane.rows, pane.current) = (key, [], [], nil)
+                find?.forget()
+            }
             if pane.files.isEmpty { pane.failure = AppState.describe(error) } else { show(error) }
+        }
+    }
+
+    /// GitHub only sends the lines around each change, so for whole files
+    /// the rest comes separately, once the changes are already up.
+    private func fillIn(isOpening: Bool = false) async {
+        guard repository == nil, settings.showsWholeFile, let (name, commit) = remoteDiff, !filledDiffs.contains(name) else { return }
+        let paths = pane.files.filter { !$0.isBinary && ![.added, .deleted].contains($0.status) && !$0.changes.isEmpty }.map(\.path)
+        guard !paths.isEmpty else { return }
+        let request = "\(name) \(commit)"
+        let task = filling[request] ?? Task { [services, target] in
+            try await services.client().fetchContents(owner: target.owner, repo: target.repo, commit: commit, paths: paths)
+        }
+        filling[request] = task
+        do {
+            let contents = try await task.value
+            guard !Task.isCancelled else { return }
+            let files = pane.files.map { file in contents[file.path].flatMap { file.filled(from: Data($0.utf8)) } ?? file }
+            cachedDiffs[name] = files
+            filledDiffs.insert(name)
+            filling[request] = nil
+            guard files != pane.files else { return }
+            pane.files = files
+            let isAtTop = isOpening && pane.current == pane.changes.first
+            pane.rows = pane.layout.rows(for: files)
+            pane.version += 1
+            if !isAtTop, let current = pane.current { pane.show(.change(current)) }
+            lookAgain()
+            recolor()
+        } catch {
+            filling[request] = nil
+            guard !Task.isCancelled else { return }
+            show(error)
+        }
+    }
+
+    /// What `cachedDiffs` calls the diff on screen, and its newest commit.
+    private var remoteDiff: (name: String, commit: String)? {
+        switch scope {
+        case .uncommitted: nil
+        case .everything: details.map { ("pr", $0.headCommit) }
+        case .commit(let id): (id, id)
         }
     }
 

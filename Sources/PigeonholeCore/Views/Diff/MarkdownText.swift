@@ -114,7 +114,28 @@ struct MarkdownRun: View {
     }
 
     private func words(_ text: String) -> some View {
-        Text(styled(text)).fixedSize(horizontal: false, vertical: true)
+        let pieces = EmojiPiece.split(styled(text))
+        return pieces.reduce(Text("")) { $0 + show($1) }
+            .fixedSize(horizontal: false, vertical: true)
+            .onAppear {
+                for case .picture(let name) in pieces {
+                    if let url = EmojiPiece.url(for: name) { ImageStore.shared.load(url) }
+                }
+            }
+    }
+
+    private func show(_ piece: EmojiPiece<AttributedString>) -> Text {
+        switch piece {
+        case .text(let words): return Text(words)
+        case .picture(let name):
+            // Its name stands in until the picture's here, or if it never is.
+            guard let url = EmojiPiece.url(for: name), case .ready(let image)? = ImageStore.shared.entries[ImageStore.key(url)],
+                  let small = image.copy() as? NSImage else { return Text(verbatim: ":\(name):") }
+            let height = (size * 1.45).rounded()
+            small.size = CGSize(width: height * image.size.width / image.size.height, height: height)
+            small.accessibilityDescription = name
+            return Text(Image(nsImage: small)).baselineOffset(-size * 0.3)
+        }
     }
 
     private func styled(_ text: String) -> AttributedString {

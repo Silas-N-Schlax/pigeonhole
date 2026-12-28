@@ -50,6 +50,7 @@ public struct DiffWindowView: View {
         case .goTo, .shortcuts: GoToView(session: session)
         case .stashes: StashSheet(session: session)
         case .pullRequest: PullRequestSheet(session: session)
+        case .review: ReviewSheet(session: session)
         case .scope, .reviewers, nil: EmptyView()
         }
     }
@@ -85,6 +86,30 @@ private struct ToastView: View {
     }
 }
 
+/// Where a PR goes, after the branch it comes from.
+struct MergeTarget: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.typography) private var type
+    let base: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.right").font(.system(size: 9, weight: .bold)).foregroundStyle(theme.faint)
+            Text(base)
+                .font(type.ui(12, .semibold))
+                .foregroundStyle(theme.accentSoftText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+                .background(Capsule().fill(theme.accentSoft))
+        }
+        .help("Merges into \(base)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Merges into \(base)")
+    }
+}
+
 struct DiffHeader: View {
     @Environment(\.theme) private var theme
     @Environment(\.typography) private var type
@@ -95,6 +120,7 @@ struct DiffHeader: View {
             HStack(spacing: 0) {
                 QuietButton(help: "Go to another branch (\(session.settings.key(for: .goTo)))", shrinks: true, action: { session.perform(.goTo) }) {
                     Text(session.branch).foregroundStyle(theme.text).fontWeight(.semibold).truncationMode(.middle).layoutPriority(1)
+                    if let base = session.mergesInto { MergeTarget(base: base).layoutPriority(1) }
                     Text(session.target.repoLabel).fontWeight(.regular).foregroundStyle(theme.faint).truncationMode(.middle).frame(minWidth: 44)
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(theme.faint)
                 }
@@ -103,7 +129,6 @@ struct DiffHeader: View {
             .padding(.leading, AppConfig.Diff.trafficLights - 14)
             .frame(maxWidth: .infinity)
             HStack(spacing: 4) {
-                Spacer(minLength: 0)
                 if session.isBusy { ProgressView().controlSize(.small).padding(.trailing, 6) }
                 if session.target.isEditable {
                     QuietButton(help: "Stashes (\(session.settings.key(for: .stashes)))", isOn: session.overlay == .stashes, action: { session.perform(.stashes) }) {
@@ -115,6 +140,12 @@ struct DiffHeader: View {
                         if !session.sync.incoming.isEmpty { count("arrow.down", session.sync.incoming.count) }
                         if !session.sync.outgoing.isEmpty { count("arrow.up", session.sync.outgoing.count) }
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(theme.faint)
+                    }
+                }
+                if session.canReview {
+                    QuietButton(help: "Review this PR (\(session.settings.key(for: .review)))", isOn: session.overlay == .review, action: { session.perform(.review) }) {
+                        Image(systemName: "checkmark.bubble").font(.system(size: 12, weight: .medium))
+                        Text("Review")
                     }
                 }
                 if session.canAskReviewers {
@@ -136,10 +167,12 @@ struct DiffHeader: View {
                 }
                 if session.canMarkReady { ReadyButton(session: session, height: 28).padding(.leading, 6) }
             }
-            .frame(maxWidth: .infinity)
+            // Leaves the rest for two branch names, which can both be long.
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 12)
         .frame(height: AppConfig.Diff.headerHeight)
+        .background(TitleBar { session.perform(.fullScreen) })
     }
 
     private func count(_ symbol: String, _ value: Int) -> some View {

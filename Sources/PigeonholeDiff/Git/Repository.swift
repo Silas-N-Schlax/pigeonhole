@@ -58,7 +58,22 @@ public struct Repository: Sendable {
     // MARK: - Reading
 
     public func status() async throws -> RepoStatus {
-        RepoStatus.parse(try await git.run(RepoStatus.arguments).data)
+        var status = RepoStatus.parse(try await git.run(RepoStatus.arguments).data)
+        if status.branch == nil, status.head != nil { status.detachedFrom = await nearestPushedBranch() }
+        return status
+    }
+
+    /// The branch on GitHub whose last commit HEAD is on, give or take
+    /// commits not pushed yet. A worktree made from `origin/x` has no
+    /// branch of its own to go by. An older branch further down is no
+    /// match, since HEAD has moved on from it.
+    private func nearestPushedBranch() async -> String? {
+        guard let base = await baseRef(),
+              let unpushed = try? await git.run(["rev-list", "--count", "--first-parent", "HEAD", "--not", "--remotes=origin"]).line,
+              let refs = try? await git.run([
+                  "for-each-ref", "--points-at", "HEAD~\(unpushed)", "--no-merged", base, "--format=%(refname)", "refs/remotes/origin",
+              ]).text else { return nil }
+        return refs.split(separator: "\n").map { Checkout.branchName(String($0)) }.first { $0 != "HEAD" }
     }
 
     /// The whole file with its changes marked, or just the lines around
@@ -81,7 +96,16 @@ public struct Repository: Sendable {
         }
         let whole = try await read(context: DiffLimits.wholeFile)
         if whole.count <= DiffLimits.wholeBytes { return DiffParser.parse(whole) }
-        return DiffParser.parse(try await read(context: DiffLimits.shortContext))
+        let short = DiffParser.parse(try await read(context: DiffLimits.shortContext))
+        let sections = DiffParser.sections(whole)
+        guard sections.count == short.count else { return short }
+        // One bundle or lockfile shouldn't cost every other file its view.
+        var room = DiffLimits.wholeBytes
+        return zip(short, sections).map { file, section in
+            guard section.count <= DiffLimits.wholeFileBytes, section.count <= room else { return file }
+            room -= section.count
+            return DiffParser.parse(section).first ?? file
+        }
     }
 
     /// Whatever your git config says about diffs is for your terminal, and
@@ -133,6 +157,49 @@ public struct Repository: Sendable {
         return nil
     }
 
+    /// What a branch without a PR was cut from: the default branch, unless
+    /// it started from another one that isn't merged yet. Counting that
+    /// one's commits as its own could show you the whole codebase.
+    public func forkRef(of branch: String) async -> String? {
+        let main = await baseRef()
+        guard let main, Checkout.branchName(main) != branch,
+              let start = await startingPoint(of: branch, main: main) else { return main }
+        let tip = "refs/heads/\(branch)"
+        guard let own = await commitCount(of: tip, since: start), let all = await commitCount(of: tip, since: main) else { return main }
+        return own < all ? start : main
+    }
+
+    /// Where git's own log says the branch began. It only remembers
+    /// branches made here, and only for so long.
+    private func startingPoint(of branch: String, main: String) async -> String? {
+        guard let log = try? await git.attempt(["reflog", "show", "--format=%H%x1f%gs", "refs/heads/\(branch)", "--"]), log.status == 0 else { return nil }
+        for line in log.text.split(separator: "\n") {
+            let fields = line.split(separator: "\u{1f}", maxSplits: 1).map(String.init)
+            guard fields.count == 2, let mark = ["branch: Created from ", "branch: Reset to "].first(where: fields[1].hasPrefix) else { continue }
+            let source = String(fields[1].dropFirst(mark.count))
+            // Its own copy on GitHub, so it began before it got here.
+            if source.hasSuffix("/" + branch) { return nil }
+            if source != "HEAD", let ref = try? await git.attempt(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", source]).line,
+               ref.hasPrefix("refs/") {
+                return Checkout.branchName(ref) == Checkout.branchName(main) ? nil : ref
+            }
+            return await isOnAnotherBranch(fields[0], than: [branch, Checkout.branchName(main)]) ? fields[0] : nil
+        }
+        return nil
+    }
+
+    /// Commits made on main by mistake and then moved to a new branch are
+    /// only on those two, and still belong to the new one.
+    private func isOnAnotherBranch(_ commit: String, than names: [String]) async -> Bool {
+        guard let refs = try? await git.attempt(["for-each-ref", "--contains", commit, "--format=%(refname)", "refs/heads", "refs/remotes"]).text else { return false }
+        return refs.split(separator: "\n").contains { ref in !names.contains { ref.hasSuffix("/" + $0) } }
+    }
+
+    private func commitCount(of ref: String, since base: String) async -> Int? {
+        guard let output = try? await git.attempt(["rev-list", "--count", ref, "^" + base]), output.status == 0 else { return nil }
+        return Int(output.line)
+    }
+
     /// Your copy of a branch if you have one, or else GitHub's.
     public func reference(for branch: String) async -> String {
         let local = "refs/heads/\(branch)"
@@ -148,18 +215,18 @@ public struct Repository: Sendable {
         return output.line
     }
 
+    /// Where every branch and tag points. While this and HEAD hold still, so
+    /// does the history, and reading it again would tell you nothing.
+    public func refs() async throws -> String {
+        try await git.run(["for-each-ref", "--format=%(refname) %(objectname) %(symref)"]).text
+    }
+
     /// Newest first. Commits past `base` are the branch's own.
     public func history(of ref: String = "HEAD", base: String?) async throws -> [Commit] {
         guard await exists(ref) else { return [] }
-        let own: Set<String>
-        if let base {
-            own = Set(try await git.run(["rev-list", "--max-count=\(DiffLimits.history)", ref, "^" + base]).text
-                .split(separator: "\n").map(String.init))
-        } else {
-            own = []
-        }
-        let local = Set(try await git.run(["rev-list", "--max-count=\(DiffLimits.history)", ref, "--not", "--remotes"]).text
-            .split(separator: "\n").map(String.init))
+        async let past = base == nil ? [] : ids([ref, "^" + base!])
+        async let unpushed = ids([ref, "--not", "--remotes"])
+        let (own, local) = try await (past, unpushed)
         let limit = max(own.count + DiffLimits.historyPastBase, DiffLimits.historyMinimum)
         return try await log([ref, "--max-count=\(limit)"]).map {
             var commit = $0
@@ -167,6 +234,10 @@ public struct Repository: Sendable {
             commit.isPushed = !local.contains($0.id)
             return commit
         }
+    }
+
+    private func ids(_ range: [String]) async throws -> Set<String> {
+        Set(try await git.run(["rev-list", "--max-count=\(DiffLimits.history)"] + range).text.split(separator: "\n").map(String.init))
     }
 
     private func log(_ range: [String]) async throws -> [Commit] {
@@ -231,8 +302,9 @@ public struct Repository: Sendable {
         guard let branch, await exists("HEAD") else { return state }
         if let remote = await remoteBranch(for: branch) {
             state.isPublished = true
-            state.incoming = try await log(["HEAD..\(remote.ref)", "--max-count=\(DiffLimits.history)"])
-            state.outgoing = try await log(["\(remote.ref)..HEAD", "--max-count=\(DiffLimits.history)"])
+            async let incoming = log(["HEAD..\(remote.ref)", "--max-count=\(DiffLimits.history)"])
+            async let outgoing = log(["\(remote.ref)..HEAD", "--max-count=\(DiffLimits.history)"])
+            (state.incoming, state.outgoing) = try await (incoming, outgoing)
         } else {
             state.outgoing = try await log(["HEAD", "--not", "--remotes", "--max-count=\(DiffLimits.history)"])
         }
@@ -247,7 +319,7 @@ public struct Repository: Sendable {
     /// Git's own draft of a merge commit's message, while one is underway.
     public func mergeMessage() async -> String? {
         guard let path = try? await git.run(["rev-parse", "--path-format=absolute", "--git-path", "MERGE_MSG"]).line,
-              await exists("MERGE_HEAD"),
+              FileManager.default.fileExists(atPath: path), await exists("MERGE_HEAD"),
               let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         return text.split(separator: "\n", omittingEmptySubsequences: false)
             .filter { !$0.hasPrefix("#") }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -259,6 +331,7 @@ public enum DiffLimits {
     static let shortContext = 3
     /// Past this, reading whole files costs more than it shows.
     static let wholeBytes = 6_000_000
+    static let wholeFileBytes = 1_000_000
     static let history = 500
     static let historyPastBase = 20
     static let historyMinimum = 50

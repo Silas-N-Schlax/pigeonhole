@@ -58,6 +58,53 @@ public struct FileDiff: Equatable, Sendable, Identifiable {
         !segments.contains { if case .gap = $0 { true } else { false } }
     }
 
+    /// With the unchanged lines a short diff leaves out, taken from the file
+    /// as it is after the change. Nil when that's another version of it.
+    public func filled(from contents: Data) -> FileDiff? {
+        let lines = Self.lines(of: contents)
+        var (old, new) = (1, 1)
+        var context: [DiffLine] = []
+        var filled: [Segment] = []
+        func has(_ line: DiffLine) -> Bool {
+            guard let number = line.new, lines.indices.contains(number - 1) else { return false }
+            return line.text == DiffLine(bytes: lines[number - 1], old: nil, new: nil).text
+        }
+        func take(_ count: Int) {
+            for _ in 0..<count {
+                context.append(DiffLine(bytes: lines[new - 1], old: old, new: new))
+                (old, new) = (old + 1, new + 1)
+            }
+        }
+        for segment in segments {
+            switch segment {
+            case .gap(let count):
+                guard new - 1 + count <= lines.count else { return nil }
+                take(count)
+            case .context(let shown):
+                guard shown.allSatisfy(has) else { return nil }
+                context += shown
+                (old, new) = (old + shown.count, new + shown.count)
+            case .change(let change):
+                guard change.added.allSatisfy(has) else { return nil }
+                if !context.isEmpty { filled.append(.context(context)) }
+                context = []
+                filled.append(segment)
+                (old, new) = (old + change.removed.count, new + change.added.count)
+            }
+        }
+        take(max(0, lines.count - new + 1))
+        if !context.isEmpty { filled.append(.context(context)) }
+        var file = self
+        file.segments = filled
+        return file
+    }
+
+    private static func lines(of contents: Data) -> [Data] {
+        var lines = contents.split(separator: 0x0A, omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        return lines.map { Data($0) }
+    }
+
     public var lineCount: Int {
         segments.reduce(0) {
             switch $1 {

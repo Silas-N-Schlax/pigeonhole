@@ -44,9 +44,7 @@ public struct GitRunner: Sendable {
 
     private func launch(_ arguments: [String], input: Data?) throws -> Output {
         let process = Process()
-        // GUI apps don't get your shell's PATH, and /usr/bin/git is there
-        // whenever Swift is.
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.executableURL = Self.executable
         process.arguments = ["-C", directory.path, "-c", "core.quotePath=false"] + arguments
         process.environment = Self.environment
         let (out, err) = (Pipe(), Pipe())
@@ -54,6 +52,8 @@ public struct GitRunner: Sendable {
         process.standardError = err
         let stdin = input.map { _ in Pipe() }
         process.standardInput = stdin ?? FileHandle.nullDevice
+        let hasExited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in hasExited.signal() }
         try process.run()
 
         // All three pipes at once: git blocks when any of them fills up.
@@ -73,9 +73,33 @@ public struct GitRunner: Sendable {
         }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         group.wait()
-        process.waitUntilExit()
+        // waitUntilExit can take another 60ms to notice.
+        hasExited.wait()
         return Output(status: process.terminationStatus, data: data, errors: String(decoding: errors, as: UTF8.self))
     }
+
+    /// GUI apps don't get your shell's PATH, and /usr/bin/git is there
+    /// whenever Swift is. But it only looks up the real one, which takes
+    /// longer than most of what git is asked here, so look it up once.
+    private static var executable: URL {
+        // An Xcode update can take it away while the app is open.
+        FileManager.default.isExecutableFile(atPath: found.path) ? found : launcher
+    }
+
+    private static let launcher = URL(fileURLWithPath: "/usr/bin/git")
+
+    private static let found: URL = {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["--find", "git"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return launcher }
+        let path = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty ? launcher : URL(fileURLWithPath: path)
+    }()
 
     static let environment: [String: String] = {
         var values = ProcessInfo.processInfo.environment

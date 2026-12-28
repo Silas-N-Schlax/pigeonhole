@@ -146,9 +146,9 @@ extension Repository {
     /// Commits what's staged, or everything when nothing is. Finishing a
     /// merge has no undo: git forgets what was being merged.
     public func commit(_ message: String) async throws -> Undo? {
-        let status = try await status()
+        async let (now, before, merging) = (status(), position(), isMerging())
+        let (status, was, isMerging) = try await (now, before, merging)
         guard !status.hasConflicts else { throw GitFailure("Sort out the conflicts and stage those files first") }
-        let (was, isMerging) = (try await position(), try await isMerging())
         let takesAll = status.staged.isEmpty && !isMerging
         do {
             if takesAll { try await stageAll() }
@@ -207,11 +207,9 @@ extension Repository {
     }
 
     func isMerging() async throws -> Bool {
-        for name in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"] {
-            let path = try await git.run(["rev-parse", "--path-format=absolute", "--git-path", name]).line
-            if FileManager.default.fileExists(atPath: path) { return true }
-        }
-        return false
+        let names = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"]
+        return try await git.run(["rev-parse", "--path-format=absolute"] + names.flatMap { ["--git-path", $0] }).text
+            .split(separator: "\n").contains { FileManager.default.fileExists(atPath: String($0)) }
     }
 
     private func head() async throws -> String? {
@@ -231,11 +229,14 @@ extension Repository {
     }
 
     private func position() async throws -> Position {
-        let tree = try await git.attempt(["write-tree"])
-        let branch = try await git.attempt(["symbolic-ref", "-q", "HEAD"])
+        async let written = git.attempt(["write-tree"])
+        async let named = git.attempt(["symbolic-ref", "-q", "HEAD"])
+        async let commit = head()
+        async let file = indexFile()
+        let (tree, branch, head, index) = try await (written, named, commit, file)
         return Position(
-            branch: branch.status == 0 ? branch.line : nil, head: try await head(),
-            tree: tree.status == 0 ? tree.line : nil, index: try? Data(contentsOf: try await indexFile())
+            branch: branch.status == 0 ? branch.line : nil, head: head,
+            tree: tree.status == 0 ? tree.line : nil, index: try? Data(contentsOf: index)
         )
     }
 

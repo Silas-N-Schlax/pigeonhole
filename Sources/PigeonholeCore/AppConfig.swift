@@ -83,6 +83,8 @@ public enum AppConfig {
         public static let scopeMenuWidth: CGFloat = 400
         public static let scopeButtonHeight: CGFloat = 32
         public static let codeSize: CGFloat = 13.5
+        /// How far ⌘- and ⌘+ go.
+        public static let codeSizes: ClosedRange<CGFloat> = 9.5...27.5
         public static let codeLineHeight: CGFloat = 22
         public static let gutterWidth: CGFloat = 72
         public static let foldHeight: CGFloat = 30
@@ -93,7 +95,10 @@ public enum AppConfig {
         public static let toastSeconds = 6.0
         public static let errorSeconds = 12.0
         public static let stashSize = CGSize(width: 920, height: 600)
-        public static let pullRequestWidth: CGFloat = 760
+        public static let pullRequestWidth: CGFloat = 880
+        /// Code shown above a comment on one line, and above one on many.
+        public static let excerptLines = 4
+        public static let longestExcerpt = 14
         public static let pullRequestHeight: CGFloat = 800
         public static let stackWidth: CGFloat = 272
         /// Seconds between asking whether a stack has merged, and how often.
@@ -104,8 +109,10 @@ public enum AppConfig {
         public static let proseWidth: CGFloat = 640
         public static let imageHeight: CGFloat = 460
         public static let maxImageBytes = 25_000_000
+        public static let reviewWidth: CGFloat = 600
         public static let reviewersWidth: CGFloat = 330
         public static let reviewersListHeight: CGFloat = 320
+        public static let findWidth: CGFloat = 330
         public static let menuWidth: CGFloat = 500
         public static let menuListHeight: CGFloat = 424
         public static let avatar: CGFloat = 32
@@ -113,6 +120,14 @@ public enum AppConfig {
         /// cuts it off.
         public static let subjectAdvice = 50
         public static let subjectCutoff = 72
+    }
+
+    public enum Dock {
+        /// Long enough for the app behind to finish coming forward. Sooner,
+        /// and it can take the focus back.
+        public static let arrivalDelay = 0.1
+        /// How long to wait for another app to come forward at all.
+        public static let arrivalPatience = 0.3
     }
 
     public enum Refresh {
@@ -137,6 +152,8 @@ public enum AppConfig {
         public static let maxRepoPages = 10
         /// Pages of 100 open PRs looked through for ones that build on yours.
         public static let maxStackPages = 3
+        /// Whole files asked for at once, to go with a PR's changes.
+        public static let filesPerPage = 25
         /// Pages of 100 conversations on one PR.
         public static let maxThreadPages = 10
     }

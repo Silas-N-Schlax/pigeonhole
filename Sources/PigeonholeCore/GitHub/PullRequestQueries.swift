@@ -41,8 +41,8 @@ extension Queries {
     fragment threads on PullRequestReviewThreadConnection {
       pageInfo { hasNextPage endCursor }
       nodes {
-        id isResolved path line originalLine diffSide viewerCanReply viewerCanResolve
-        comments(first: 100) { nodes { id body bodyHTML diffHunk createdAt author { ...who } } }
+        id isResolved path line originalLine originalStartLine diffSide viewerCanReply viewerCanResolve
+        comments(first: 100) { nodes { id body bodyHTML diffHunk createdAt pullRequestReview { id } author { ...who } } }
       }
     }
     """
@@ -88,6 +88,12 @@ extension Queries {
     mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { clientMutationId } }
     """
 
+    static let review = """
+    mutation($id: ID!, $event: PullRequestReviewEvent!, $body: String!, $commit: GitObjectID!) {
+      addPullRequestReview(input: {pullRequestId: $id, event: $event, body: $body, commitOID: $commit}) { clientMutationId }
+    }
+    """
+
     /// The head commit goes along, so a push you haven't seen yet stops the
     /// merge instead of slipping in with it.
     static let merge = """
@@ -95,6 +101,20 @@ extension Queries {
       mergePullRequest(input: {pullRequestId: $id, mergeMethod: $method, commitHeadline: $title, expectedHeadOid: $head}) { clientMutationId }
     }
     """
+}
+
+extension Queries {
+    /// One request for many files, each under its own name.
+    static func contents(count: Int) -> String {
+        let names = (0..<count).map { "f\($0)" }
+        return """
+        query($owner: String!, $repo: String!, \(names.map { "$\($0): String!" }.joined(separator: ", "))) {
+          repository(owner: $owner, name: $repo) {
+            \(names.map { "\($0): object(expression: $\($0)) { ... on Blob { text isTruncated } }" }.joined(separator: "\n    "))
+          }
+        }
+        """
+    }
 }
 
 extension GitHubAPI {
@@ -163,6 +183,10 @@ extension GitHubAPI {
 
     public func markReady(_ pullRequest: String) async throws { try await change(Queries.markReady, ["id": pullRequest]) }
 
+    public func review(_ pullRequest: String, verdict: ReviewVerdict, body: String, commit: String) async throws {
+        try await change(Queries.review, ["id": pullRequest, "event": verdict.rawValue, "body": body, "commit": commit])
+    }
+
     /// Unlike a read, half an answer here means it didn't happen.
     private func change(_ query: String, _ variables: [String: Any]) async throws {
         let data = try await send(query, variables: variables)
@@ -177,11 +201,37 @@ extension GitHubAPI {
         try await diff(at: "repos/\(owner)/\(repo)/commits/\(commit)")
     }
 
+    public func fetchContents(owner: String, repo: String, commit: String, paths: [String]) async throws -> [String: String] {
+        let size = AppConfig.Search.filesPerPage
+        let pages = stride(from: 0, to: paths.count, by: size).map { Array(paths[$0..<min($0 + size, paths.count)]) }
+        var contents: [String: String] = [:]
+        for page in pages {
+            try Task.checkCancellation()
+            var variables = ["owner": owner, "repo": repo]
+            for (index, path) in page.enumerated() { variables["f\(index)"] = "\(commit):\(path)" }
+            let reply: ContentsData = try await post(Queries.contents(count: page.count), variables: variables)
+            for (index, path) in page.enumerated() {
+                guard let blob = reply.repository?["f\(index)"] ?? nil, blob.isTruncated == false else { continue }
+                contents[path] = blob.text
+            }
+        }
+        return contents
+    }
+
     private func diff(at path: String) async throws -> [FileDiff] {
         var request = URLRequest(url: endpoint.deletingLastPathComponent().appendingPathComponent(path))
         request.setValue("application/vnd.github.diff", forHTTPHeaderField: "Accept")
         return DiffParser.parse(try await load(request))
     }
+}
+
+private struct ContentsData: Decodable {
+    struct Blob: Decodable {
+        let text: String?
+        let isTruncated: Bool?
+    }
+
+    let repository: [String: Blob?]?
 }
 
 struct DetailsData: Decodable {
@@ -209,6 +259,9 @@ struct DetailsData: Decodable {
         let author: Who?
         let diffHunk: String?
         let state: String?
+        let pullRequestReview: Owner?
+
+        struct Owner: Decodable { let id: String }
 
         var comment: Comment { Comment(id: id, author: author?.person ?? .ghost, body: body, date: createdAt, images: ImageLinks(body, html: bodyHTML ?? "")) }
     }
@@ -219,6 +272,7 @@ struct DetailsData: Decodable {
         let path: String
         let line: Int?
         let originalLine: Int?
+        let originalStartLine: Int?
         let diffSide: String
         let viewerCanReply: Bool
         let viewerCanResolve: Bool
@@ -227,12 +281,20 @@ struct DetailsData: Decodable {
         var thread: CommentThread {
             // The commented line is the last one of the hunk.
             let last = comments.items.first?.diffHunk?.split(separator: "\n").last
-            return CommentThread(
+            var thread = CommentThread(
                 id: id, path: path, line: line, isOnOldSide: diffSide == "LEFT",
                 snippet: last.map { $0.dropFirst().trimmingCharacters(in: .whitespaces) },
                 isResolved: isResolved, canReply: viewerCanReply, canResolve: viewerCanResolve,
                 comments: comments.items.map(\.comment)
             )
+            thread.review = comments.items.first?.pullRequestReview?.id
+            let hunk = comments.items.first?.diffHunk ?? ""
+            if let start = originalStartLine, let end = originalLine, start < end {
+                thread.excerpt = ExcerptLine.excerpt(of: hunk, count: end - start + 1)
+            } else {
+                thread.excerpt = ExcerptLine.excerpt(of: hunk)
+            }
+            return thread
         }
     }
 
@@ -355,6 +417,9 @@ struct DetailsData: Decodable {
             additions: node.additions ?? 0, deletions: node.deletions ?? 0
         )
         details.images = ImageLinks(node.body, html: node.bodyHTML ?? "")
+        details.reviews = node.reviews.items.filter { $0.state != "PENDING" }.map {
+            PullRequestReview(id: $0.id, author: $0.author?.person ?? .ghost, date: $0.createdAt, verdict: $0.state.flatMap(PullRequestReview.Verdict.init(rawValue:)) ?? .commented)
+        }
         return details
     }
 }

@@ -48,32 +48,45 @@ merge from.
 ![A diff window with staged and unstaged files beside the whole file](docs/screenshots/diff.png)
 
 One window per folder, so each clone or worktree keeps to its own branch. It
-updates as you save.
+updates as you save. A PR opens in the folder you're changing it in, even a
+worktree that's on the PR's commit without its branch checked out.
 
 - **Stage, undo and commit** by file or by change. Anything you undo can be
   put back with ⌘Z. The message box turns orange when a commit's name passes 50
   characters and red past 72, where GitHub cuts it off. You can still commit.
 - **The whole file**, or only the changes, in one column or side by side,
-  colored with your VS Code theme when it's installed.
+  colored with your VS Code theme when it's installed. ⌘+ and ⌘- change the
+  size of the code and nothing else.
+- **Find** (⌘F) looks through the code on screen, folded lines too, starting
+  with whatever you've highlighted. ↩ and ⇧↩, or ⌘G and ⇧⌘G, step through
+  what it finds.
 - **Sync** pulls and pushes. It never force pushes or switches branches.
 - **Look at anything** from the menu above the files: what isn't committed, the
-  entire PR or any one commit. 2 flips between the entire PR and your
+  entire PR or any one commit. A branch without a PR is compared with the one
+  it was cut from, so a new one starts out empty. 2 flips between the entire PR and your
   current changes, 3 opens the menu, and [ and ] step through the commits,
   latest first. You stay on the file you were reading.
 - **Stashes** open over the window to look through, apply, pop or delete.
-- **The PR** opens over it too (⌘I), with its description, tables, pictures
-  and all. Read, reply to and resolve comments, and merge from the bottom.
+- **Where a PR goes** is at the top, next to its branch. Double-click
+  that bar to fill the screen, and again to go back.
+- **The PR** opens over it too (⌘I), with its description, tables, pictures,
+  emoji and all. Each review keeps its line comments under it, with the code
+  they're about. Read, reply, resolve, and merge from the bottom.
 - **Stacks** are PRs that build on each other. When yours do, one button makes
   them a [GitHub stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs).
   The stack runs down the side of the PR: click one, or press [ and ], to move
   through it, then merge the whole stack or only up to the one you pick.
   GitHub merges all of what you picked or none of it.
-- **Add reviewers** asks people or a whole team to review an open PR. Your
+- **Review** (⌘R) opens a box to write in, then comment, request changes or
+  approve. Only an approval can go without words, and on your own PR you can
+  only comment.
+- **Add reviewers** (⇧⌘R) asks people or a whole team to review an open PR. Your
   picks are kept per repo and start out empty. A draft PR also gets a button
   that makes it ready for review.
 - **⌘K** goes to another branch or PR, a file or a command. It stays in the
   same window; ⌃-click, or ⌃↩, opens a new one. A card on the board always
-  gets its own.
+  gets its own. PRs, branches and worktrees with the same card number, like
+  KATT-1234, are grouped at the top, whatever repo they're in.
 - **Windows stay open** when you click away, unlike the board. ⌘Tab comes back
   to them, and ⌘` and ⇧⌘` step through the ones you have open.
 - **?** lists every shortcut, and Settings can change them. **⌥⌘G** shows or
@@ -81,11 +94,15 @@ updates as you save.
 
 A PR with no local copy opens read-only, straight from GitHub.
 
+![Finding a word in the open file](docs/screenshots/diff-find.png)
+
 ![Two versions side by side](docs/screenshots/diff-side-by-side.png)
 
 ![Picking what to look at](docs/screenshots/diff-scope.png)
 
 ![One commit from a PR](docs/screenshots/diff-commit.png)
+
+![Writing a review](docs/screenshots/diff-review.png)
 
 ![Picking reviewers for a draft PR](docs/screenshots/diff-reviewers.png)
 

@@ -10,6 +10,8 @@ public protocol GitHubClient: Sendable {
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff]
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff]
+    /// Files as of a commit, by path, leaving out any that aren't text.
+    func fetchContents(owner: String, repo: String, commit: String, paths: [String]) async throws -> [String: String]
 
     func reply(to thread: String, body: String) async throws
     func comment(on pullRequest: String, body: String) async throws
@@ -20,6 +22,8 @@ public protocol GitHubClient: Sendable {
     func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice]
     func ask(_ reviewers: [ReviewerChoice], toReview pullRequest: String) async throws
     func markReady(_ pullRequest: String) async throws
+    /// `commit` is the one that was read, which may no longer be the newest.
+    func review(_ pullRequest: String, verdict: ReviewVerdict, body: String, commit: String) async throws
 
     /// The stack a PR is in, or the PRs it could make one with.
     func fetchStack(owner: String, repo: String, number: Int) async throws -> PullRequestStack?
@@ -35,6 +39,7 @@ public extension GitHubClient {
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails { throw GitHubError.http(404) }
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] { throw GitHubError.http(404) }
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff] { throw GitHubError.http(404) }
+    func fetchContents(owner: String, repo: String, commit: String, paths: [String]) async throws -> [String: String] { [:] }
     func reply(to thread: String, body: String) async throws { throw GitHubError.http(404) }
     func comment(on pullRequest: String, body: String) async throws { throw GitHubError.http(404) }
     func resolve(thread: String) async throws { throw GitHubError.http(404) }
@@ -42,6 +47,7 @@ public extension GitHubClient {
     func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice] { throw GitHubError.http(404) }
     func ask(_ reviewers: [ReviewerChoice], toReview pullRequest: String) async throws { throw GitHubError.http(404) }
     func markReady(_ pullRequest: String) async throws { throw GitHubError.http(404) }
+    func review(_ pullRequest: String, verdict: ReviewVerdict, body: String, commit: String) async throws { throw GitHubError.http(404) }
     func fetchStack(owner: String, repo: String, number: Int) async throws -> PullRequestStack? { nil }
     func makeStack(owner: String, repo: String, of numbers: [Int]) async throws { throw GitHubError.http(404) }
     func add(_ numbers: [Int], toStack stack: Int, owner: String, repo: String) async throws { throw GitHubError.http(404) }

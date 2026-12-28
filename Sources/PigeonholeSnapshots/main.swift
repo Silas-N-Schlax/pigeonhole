@@ -220,9 +220,9 @@ func runDiffs() async throws {
     CodeStyle.editorFamilies = await SyntaxHighlighter.shared.fontFamilies
     let pr = board.mine.first { $0.branch == "event-menus" }!
 
-    func open(_ theme: Theme, ready: Bool = false, draft: Bool = false, stack: PullRequestStack? = nil) async -> (DiffSession, AppState) {
+    func open(_ theme: Theme, ready: Bool = false, draft: Bool = false, author: String = "you", stack: PullRequestStack? = nil) async -> (DiffSession, AppState) {
         let state = AppState(
-            connect: { SampleReview(isReady: ready, isDraft: draft, stack: stack) },
+            connect: { SampleReview(isReady: ready, isDraft: draft, author: author, stack: stack) },
             defaults: UserDefaults(suiteName: "pigeonhole-snapshots-\(UUID().uuidString)")!,
             tagStore: TagStore(directory: project.root), scanBranches: { _ in branches },
             scanCheckouts: { _ in [Checkout(directory: project.folder, owner: "northwind", repo: "web", branch: "event-menus", changedFiles: 4)] }
@@ -247,6 +247,12 @@ func runDiffs() async throws {
     dark.perform(.sideBySide)
     await snapshot(dark, darkState, to: "diff-side-by-side.png")
     dark.perform(.sideBySide)
+    dark.perform(.find)
+    dark.search(for: "menu_items")
+    await dark.settle()
+    dark.perform(.nextMatch)
+    await snapshot(dark, darkState, to: "diff-find.png")
+    dark.closeFind()
     dark.perform(.sync)
     await snapshot(dark, darkState, to: "diff-sync.png")
     dark.perform(.sync)
@@ -278,6 +284,13 @@ func runDiffs() async throws {
     await draft.loadReviewers()
     for choice in draft.reviewerRows where ["web", "Priya"].contains(choice.id) { draft.toggle(choice) }
     await snapshot(draft, draftState, to: "diff-reviewers.png")
+
+    let (review, reviewState) = await open(.walnut, author: "Marcus")
+    review.selectedFile = "work|app/models/menu.rb"
+    await review.settle()
+    review.perform(.review)
+    review.reviewText = "Works well on my phone now. Could the prices line up on the right?"
+    await snapshot(review, reviewState, to: "diff-review.png")
 
     let (light, lightState) = await open(.mailroom, ready: true)
     light.selectedFile = "work|app/models/menu.rb"

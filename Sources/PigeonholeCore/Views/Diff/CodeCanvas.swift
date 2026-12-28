@@ -24,8 +24,12 @@ struct CodeContent {
     var fresh: [String: Set<Int>] = [:]
     var freshAt = Date.distantPast
     var wraps = false
+    var codeSize = AppConfig.Diff.codeSize
     var pins: [CommentPin] = []
     var avatars: [String: NSImage] = [:]
+    /// What's being looked for, and the one match you're on.
+    var find = ""
+    var match: FindMatch?
     /// Which buttons float over a change, if any.
     var side: ChangeSide?
 }
@@ -55,6 +59,8 @@ final class CodeCanvas: NSView {
     private var lines: [CellKey: CodeLine] = [:]
     private var hovered: ChangeRef? { didSet { if hovered != oldValue { placeActions() } } }
     private var selection: Selection?
+    /// A change you've pressed on but not let go of.
+    private var pressed: ChangeRef?
     private var freshTimer: Timer?
     private lazy var buttons = NSHostingView(rootView: ChangeButtons(theme: style.theme))
 
@@ -209,6 +215,45 @@ final class CodeCanvas: NSView {
         return tops[first]...tops[last + 1]
     }
 
+    /// Which row is at a height and how far into it, to find the same spot
+    /// again once the rows have changed size.
+    func spot(at y: CGFloat) -> (row: Int, part: CGFloat)? {
+        row(at: y).map { ($0, (y - tops[$0]) / (tops[$0 + 1] - tops[$0])) }
+    }
+
+    func height(of spot: (row: Int, part: CGFloat)) -> CGFloat? {
+        guard content.rows.indices.contains(spot.row) else { return nil }
+        return tops[spot.row] + spot.part * (tops[spot.row + 1] - tops[spot.row])
+    }
+
+    /// Where a match sits in the document.
+    func frame(of match: FindMatch) -> CGRect? {
+        for (index, row) in content.rows.enumerated() where row.file == match.file {
+            for entry in cells(row) {
+                guard let cell = entry.cell, holds(match, cell, row: index, isOld: entry.isOld) else { continue }
+                let line = line(for: cell, row: index, isOld: entry.isOld)
+                return frames(of: match.range, in: line, x: entry.x + AppConfig.Diff.gutterWidth, y: tops[index]).first
+            }
+        }
+        return nil
+    }
+
+    /// Where a search begins: what's highlighted, or the top line showing.
+    var findSpot: FindSpot? {
+        if let selection, !selection.isEmpty {
+            let start = selection.range.lowerBound
+            return findSpot(start.row, isOld: selection.isOld, index: start.index)
+        }
+        guard let first = row(at: max(0, origin.y)) else { return nil }
+        return (first..<content.rows.count).lazy.compactMap { self.findSpot($0, isOld: false, index: 0) }.first
+    }
+
+    private func findSpot(_ row: Int, isOld: Bool, index: Int) -> FindSpot? {
+        guard content.rows.indices.contains(row), let (cell, _, _, _) = entry(row, isOld: isOld),
+              let line = cell.isOld ? cell.line.old : cell.line.new else { return nil }
+        return FindSpot(file: content.rows[row].file, isOld: cell.isOld, line: line, index: index)
+    }
+
     func file(at y: CGFloat) -> Int? { row(at: y).map { content.rows[$0].file } }
 
     func top(ofFile index: Int) -> CGFloat? { content.rows.firstIndex { $0.file == index }.map { tops[$0] } }
@@ -279,6 +324,7 @@ final class CodeCanvas: NSView {
         context.saveGState()
         context.clip(to: CGRect(x: left - 2, y: frame.minY, width: frame.maxX - left + 2, height: frame.height))
         if let mark = cell.mark { drawMark(mark, line, x: shift, y: frame.minY, isOld: cell.isOld) }
+        drawMatches(cell, line, row: row, isOld: isOld, x: shift, y: frame.minY)
         drawSelection(line, row: row, isOld: isOld, x: shift, y: frame.minY)
         let font = style.font
         let baseline = ((style.lineHeight + font.ascender + font.descender) / 2).rounded()
@@ -338,6 +384,28 @@ final class CodeCanvas: NSView {
             let right = entry.indent + CTLineGetOffsetForStringIndex(entry.line, to, nil)
             return CGRect(x: x + left, y: y + CGFloat(offset) * style.lineHeight, width: right - left, height: style.lineHeight)
         }
+    }
+
+    private func drawMatches(_ cell: DiffCell, _ line: CodeLine, row: Int, isOld: Bool, x: CGFloat, y: CGFloat) {
+        guard !content.find.isEmpty else { return }
+        let current = content.match.flatMap { holds($0, cell, row: row, isOld: isOld) ? $0.range : nil }
+        for range in DiffFind.ranges(of: content.find, in: cell.line.text) {
+            for frame in frames(of: range, in: line, x: x, y: y) {
+                let shape = NSBezierPath(roundedRect: frame.insetBy(dx: -1, dy: 2), xRadius: 3, yRadius: 3)
+                (range == current ? style.matchFill : style.otherMatchFill).setFill()
+                shape.fill()
+                guard range == current else { continue }
+                NSColor(style.theme.text).setStroke()
+                shape.lineWidth = 1.5
+                shape.stroke()
+            }
+        }
+    }
+
+    /// Side by side, an unchanged line shows twice but counts as the new one.
+    private func holds(_ match: FindMatch, _ cell: DiffCell, row: Int, isOld: Bool) -> Bool {
+        content.rows[row].file == match.file && cell.isOld == match.isOld && (cell.isOld || !(hasSplit && isOld))
+            && (match.isOld ? cell.line.old : cell.line.new) == match.line
     }
 
     private func drawSelection(_ line: CodeLine, row: Int, isOld: Bool, x: CGFloat, y: CGFloat) {
@@ -511,6 +579,7 @@ final class CodeCanvas: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        pressed = nil
         let point = convert(event.locationInWindow, from: nil)
         if point.x > bounds.width - 14, let mark = marks().first(where: { $0.frame.insetBy(dx: -6, dy: -3).contains(point) }) {
             actions.select(mark.change)
@@ -527,7 +596,8 @@ final class CodeCanvas: NSView {
            let pin = pins(row, path: content.files[row.file].path, y: tops[index] - origin.y).first(where: { $0.1.contains(point) }) {
             return actions.openThread(pin.0.id)
         }
-        if let change = row.change, change != content.current { actions.select(change) }
+        // Picking it can scroll, which would drag the code out from under you.
+        pressed = row.change == content.current ? nil : row.change
         let isOld = hasSplit && point.x < bounds.width / 2
         let spot = spot(at: point, isOld: isOld)
         if event.modifierFlags.contains(.shift), selection != nil {
@@ -545,6 +615,11 @@ final class CodeCanvas: NSView {
         autoscroll(with: event)
         self.selection?.head = spot(at: convert(event.locationInWindow, from: nil), isOld: selection.isOld)
         needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if let pressed, selection?.isEmpty != false { actions.select(pressed) }
+        pressed = nil
     }
 
     private func spot(at point: CGPoint, isOld: Bool) -> Spot {

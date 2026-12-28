@@ -86,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         .environment(state)
         let window = BoardWindow(
             contentRect: NSRect(origin: .zero, size: AppConfig.Window.boardSize),
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -96,6 +96,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.backgroundColor = .clear
         window.hasShadow = true
         window.level = .floating
+        window.hidesOnDeactivate = false
+        // Opening a diff hides the app for a moment, and the board has to
+        // come up even if you ask for it then.
+        window.canHide = false
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -303,8 +307,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 /// Borderless so the board reads as a dropdown rather than a window, but a
 /// borderless window refuses key by default, and the board needs key for
-/// Escape and for hiding when you click away.
-final class BoardWindow: NSWindow {
+/// Escape and for hiding when you click away. A panel that doesn't activate
+/// the app gets the keyboard even when macOS is slow to bring us forward,
+/// or won't.
+final class BoardWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 @testable import PigeonholeCore
 @testable import PigeonholeDiff
 
@@ -9,7 +9,16 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     var answer: ((Int) async throws -> PullRequestDetails)?
     var diffFails = false
     var stack: PullRequestStack?
+    var diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+    var contents: [String: String] = [:]
+    var asked: [String] = []
+    var isSlow = false
 
+    func fetchContents(owner: String, repo: String, commit: String, paths: [String]) async throws -> [String: String] {
+        asked.append("\(commit) \(paths.joined(separator: " "))")
+        if isSlow { try? await Task.sleep(for: .milliseconds(60)) }
+        return contents
+    }
     func fetchBoard() async throws -> Board { Board(viewer: "sam", mine: [], reviews: []) }
     func fetchRepos() async throws -> RepoCatalog { .empty }
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails {
@@ -19,7 +28,7 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     }
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] {
         if diffFails { throw GitHubError.http(406) }
-        return DiffParser.parse(Data("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n".utf8))
+        return DiffParser.parse(Data(diff.utf8))
     }
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff] {
         try await fetchDiff(owner: owner, repo: repo, number: 0)
@@ -38,6 +47,9 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
         try note("ask \(reviewers.map(\.id).joined(separator: ",")) on \(pullRequest)")
     }
     func markReady(_ pullRequest: String) async throws { try note("ready \(pullRequest)") }
+    func review(_ pullRequest: String, verdict: ReviewVerdict, body: String, commit: String) async throws {
+        try note("\(verdict.rawValue) \(pullRequest) at \(commit): \(body)")
+    }
     func fetchStack(owner: String, repo: String, number: Int) async throws -> PullRequestStack? { stack }
     func makeStack(owner: String, repo: String, of numbers: [Int]) async throws { try note("stack \(numbers)") }
     func add(_ numbers: [Int], toStack stack: Int, owner: String, repo: String) async throws { try note("add \(numbers) to \(stack)") }
@@ -71,11 +83,11 @@ private func details(
     state: PullRequestDetails.State = .open, draft: Bool = false, mergeable: PullRequestDetails.Mergeable = .yes,
     mergeState: String = "CLEAN", decision: ReviewDecision? = nil, checks: CheckState = .passing,
     reviewers: [Reviewer] = [], methods: [MergeMethod] = MergeMethod.allCases, canMerge: Bool = true,
-    number: Int = 7, headCommit: String = "abc", threads: [CommentThread] = []
+    number: Int = 7, headCommit: String = "abc", threads: [CommentThread] = [], author: String = "sam"
 ) -> PullRequestDetails {
     PullRequestDetails(
         id: "PR\(number)", number: number, title: "Event menus", body: "", url: URL(string: "https://github.com/acme/web/pull/7")!,
-        state: state, isDraft: draft, createdAt: base, author: Person(login: "sam"), base: "main", head: "menus", headCommit: headCommit,
+        state: state, isDraft: draft, createdAt: base, author: Person(login: author), base: "main", head: "menus", headCommit: headCommit,
         mergeable: mergeable, mergeState: mergeState, reviewDecision: decision, checks: checks, reviewers: reviewers, threads: threads,
         commits: [Commit(id: "abc", shortID: "abc", subject: "Add menus", author: "sam", email: "", date: base, isPushed: true, isOwn: true)],
         methods: methods, canMerge: canMerge
@@ -94,6 +106,14 @@ private func session(_ target: DiffTarget, github: DiffGitHub = DiffGitHub(), pr
 @MainActor
 private func session(in repo: ScratchRepo) -> DiffSession {
     session(DiffTarget(owner: "acme", repo: "web", branch: "main", source: .checkout(repo.url)))
+}
+
+/// One change in the middle of a 40 line file, as GitHub sends it.
+private func longFile() -> DiffGitHub {
+    let github = DiffGitHub()
+    github.diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -19,3 +19,3 @@\n line 19\n-line 20\n+twenty\n line 21\n"
+    github.contents = ["x": lines(1...40, changing: [20: "twenty"])]
+    return github
 }
 
 @MainActor
@@ -232,6 +252,36 @@ func sessionChecks() async {
         expect(!reader.isUncommitted && current == "menus\n", "and can't be changed")
     }
 
+    await check("a new branch cut from another opens on nothing, not the other's work") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.sh("switch", "-q", "-c", "parent")
+        try scratch.write("b.txt", "b\n")
+        try scratch.commit("Parent's")
+        try scratch.sh("switch", "-q", "-c", "fresh")
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "fresh", source: .checkout(scratch.url)))
+        await window.settle()
+        expect(window.isUncommitted && window.pane.files.isEmpty, "\(window.scope) \(window.pane.files.map(\.path))")
+        window.perform(.history)
+        await window.settle()
+        expect(window.scope == .everything && window.pane.files.isEmpty, "\(window.scope) \(window.pane.files.map(\.path))")
+        window.stop()
+    }
+
+    await check("a new branch that isn't checked out shows nothing, not the latest commit") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.sh("branch", "fresh")
+        let reader = session(DiffTarget(owner: "acme", repo: "web", branch: "fresh", source: .branch(in: scratch.url)))
+        await reader.settle()
+        expect(reader.scope == .everything && reader.pane.files.isEmpty, "\(reader.scope) \(reader.pane.files.map(\.path))")
+        reader.stop()
+    }
+
     await check("a PR that isn't on this Mac reads from GitHub, replies, resolves and merges") {
         let github = DiffGitHub()
         github.details = details(methods: [.merge, .rebase])
@@ -271,6 +321,40 @@ func sessionChecks() async {
         for (pr, wanted) in cases { expect(reason(pr) == wanted, "\(reason(pr)), not \(wanted)") }
     }
 
+    check("line comments sit inside the review they were left in, oldest first") {
+        let (dana, sam) = (Person(login: "dana"), Person(login: "sam"))
+        func thread(_ id: String, _ hours: Double, in review: String?, resolved: Bool = false) -> CommentThread {
+            var thread = CommentThread(id: id, path: "a.rb", line: 1, isResolved: resolved, comments: [Comment(id: id + "c", author: dana, body: id, date: base.addingTimeInterval(hours * 3_600))])
+            thread.review = review
+            return thread
+        }
+        var words = CommentThread(id: "R1", comments: [Comment(id: "R1", author: dana, body: "Two things", date: base.addingTimeInterval(7_200))])
+        words.review = "R1"
+        let note = CommentThread(id: "n", comments: [Comment(id: "n", author: sam, body: "hi", date: base)])
+        var pr = details(threads: [note, thread("one", 1, in: "R1"), words, thread("two", 1.5, in: "R1", resolved: true), thread("alone", 5, in: nil), thread("gone", 6, in: "R2", resolved: true)])
+        pr.reviews = [
+            PullRequestReview(id: "R1", author: dana, date: base.addingTimeInterval(7_200), verdict: .changesRequested),
+            PullRequestReview(id: "R2", author: dana, date: base.addingTimeInterval(21_600), verdict: .commented),
+            PullRequestReview(id: "R3", author: sam, date: base.addingTimeInterval(25_000), verdict: .commented),
+        ]
+        func shape(_ showsResolved: Bool) -> [String] {
+            pr.conversation(showsResolved: showsResolved).map { "\($0.id): \($0.words?.body ?? "-") [\($0.threads.map(\.id).joined(separator: " "))]" }
+        }
+        expect(shape(false) == ["n: hi []", "R1: Two things [one]", "alone: - [alone]"], "\(shape(false))")
+        let review = pr.conversation(showsResolved: true)[1]
+        expect(review.place(of: "one") == "R1" && review.place(of: "two") == "thread two" && review.place(of: "alone") == nil, "the first shows whose review it is")
+        expect(shape(true) == ["n: hi []", "R1: Two things [one two]", "alone: - [alone]", "R2: - [gone]"], "\(shape(true))")
+    }
+
+    check("a comment shows the lines it's about, numbered") {
+        let hunk = "@@ -10,5 +10,5 @@ def total\n a\n b\n-c\n+d\n e\n\\ No newline at end of file"
+        let short = ExcerptLine.excerpt(of: hunk)
+        expect(short.map(\.text) == ["b", "c", "d", "e"] && short.map(\.number) == [11, 12, 12, 13], "\(short)")
+        expect(short.map(\.kind) == [.context, .removed, .added, .context], "kinds")
+        expect(ExcerptLine.excerpt(of: hunk, count: 2).map(\.text) == ["d", "e"], "just the lines picked")
+        expect(ExcerptLine.excerpt(of: "").isEmpty, "none")
+    }
+
     check("reads GitHub's answer about a PR") {
         let who = #"{"login":"dana","avatarUrl":"https://avatars.githubusercontent.com/u/1"}"#
         let json = """
@@ -280,16 +364,79 @@ func sessionChecks() async {
         "reviewRequests":{"nodes":[{"requestedReviewer":{"login":"team","avatarUrl":null}},{"requestedReviewer":null}]},
         "latestOpinionatedReviews":{"nodes":[{"state":"APPROVED","author":\(who)}]},
         "comments":{"nodes":[{"id":"c","body":"later","createdAt":"2026-12-03T10:00:00Z","author":\(who)}]},
-        "reviews":{"nodes":[{"id":"r0","body":"","createdAt":"2026-12-01T10:00:00Z","author":\(who)}]},
+        "reviews":{"nodes":[{"id":"r0","body":"","state":"CHANGES_REQUESTED","createdAt":"2026-12-01T10:00:00Z","author":\(who)}]},
         "reviewThreads":{"nodes":[{"id":"t","isResolved":false,"path":"a.rb","line":null,"originalLine":3,"diffSide":"LEFT","viewerCanReply":true,"viewerCanResolve":true,
-          "comments":{"nodes":[{"id":"tc","body":"why","diffHunk":"@@ -1 +1 @@\\n a\\n-  gone","createdAt":"2026-12-02T10:00:00Z","author":null}]}}]},
+          "comments":{"nodes":[{"id":"tc","pullRequestReview":{"id":"r0"},"body":"why","diffHunk":"@@ -1 +1 @@\\n a\\n-  gone","createdAt":"2026-12-02T10:00:00Z","author":null}]}}]},
         "commits":{"totalCount":120,"nodes":[{"commit":{"oid":"h","abbreviatedOid":"h","messageHeadline":"M","committedDate":"2026-12-01T10:00:00Z","author":{"name":"N","user":null},"statusCheckRollup":{"state":"SUCCESS"}}}]}}}}}
         """
         let pr = try GraphQL.decode(DetailsData.self, from: Data(json.utf8)).details!
         expect(pr.author.login == "ghost" && pr.canMerge && pr.methods == [.squash, .rebase], "basics")
         expect(pr.threads.map(\.id) == ["t", "c"], "oldest first, empty reviews dropped: \(pr.threads.map(\.id))")
+        expect(pr.conversation().map(\.id) == ["r0", "c"] && pr.conversation()[0].threads.map(\.id) == ["t"] && pr.reviews[0].verdict == .changesRequested, "inside its review")
         expect(pr.threads[0].snippet == "gone" && pr.threads[0].isOnOldSide && pr.unresolvedCount == 1, "the line it's about")
         expect(pr.reviewers.map(\.verdict) == [.approved, .waiting] && pr.commitCount == 120 && pr.checks == .passing, "\(pr.reviewers)")
+    }
+
+    await check("Show whole file works on a PR that isn't on this Mac") {
+        let github = longFile()
+        github.details = details()
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub, pullRequest: pullRequest()), github: github)
+        window.settings.showsWholeFile = false
+        await window.checkForUpdates(quietly: true)
+        await window.settle()
+        expect(window.pane.files.first?.isWhole == false && github.asked.isEmpty, "only changes costs nothing extra")
+        window.perform(.wholeFile)
+        await window.settle()
+        expect(window.pane.files.first?.isWhole == true, "all of it")
+        expect(window.pane.rows.count == 42, "\(window.pane.rows.count) rows")
+        expect(github.asked == ["abc x"], "as of the PR's own commit, once: \(github.asked)")
+        window.perform(.wholeFile)
+        window.perform(.wholeFile)
+        await window.settle()
+        expect(github.asked.count == 1 && window.pane.rows.count == 42, "and it's kept: \(github.asked)")
+        window.stop()
+    }
+
+    await check("a PR opens on whole files when that's your setting") {
+        let github = longFile()
+        github.details = details()
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub, pullRequest: pullRequest()), github: github)
+        await window.checkForUpdates(quietly: true)
+        await window.settle()
+        expect(window.pane.files.first?.isWhole == true, "\(window.pane.rows.count) rows")
+        window.stop()
+    }
+
+    await check("staging leaves the history alone, and a commit from a terminal still shows") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.write("a.txt", "2\n")
+        let window = session(in: scratch)
+        await window.settle()
+        let reads = window.historyReads
+        window.toggle(window.work[0])
+        await window.settle()
+        expect(window.staged.count == 1 && window.historyReads == reads, "\(window.historyReads - reads) more reads")
+        try scratch.commit("From a terminal")
+        await window.settle()
+        expect(window.history.first?.subject == "From a terminal", "\(window.history.map(\.subject))")
+        try scratch.sh("branch", "-f", "elsewhere")
+        await window.settle()
+        expect(window.historyReads == reads + 2, "a ref that moved reads it again")
+        window.stop()
+    }
+
+    await check("a window with a PR knows what it merges into") {
+        let github = DiffGitHub()
+        github.details = details()
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub, pullRequest: pullRequest()), github: github, pr: pullRequest())
+        expect(window.mergesInto == nil, "not until GitHub says")
+        await window.checkForUpdates(quietly: true)
+        await window.settle()
+        expect(window.mergesInto == "main", "\(window.mergesInto ?? "nil")")
+        window.stop()
     }
 
     await check("cards find their folder, and a click does what Settings says") {
@@ -317,6 +464,58 @@ func sessionChecks() async {
         state.onOpenDiff = { opened.append($0.branch) }
         state.open(.pullRequest(mine))
         expect(opened == ["menus"], "opens the diff by default")
+    }
+
+    await check("a PR out in two folders opens the one you're working in") {
+        func folder(_ name: String, _ files: Int, _ changedAt: Date? = nil) -> Checkout {
+            Checkout(directory: URL(fileURLWithPath: "/tmp/\(name)"), owner: "acme", repo: "web", branch: "menus", changedFiles: files, changedAt: changedAt)
+        }
+        @MainActor func opened(_ folders: [Checkout]) async -> String? {
+            let state = AppState(
+                connect: { DiffGitHub() }, defaults: UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!,
+                tagStore: TagStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+                scanCheckouts: { _ in folders }
+            )
+            await state.refresh()
+            return state.target(for: .pullRequest(pullRequest())).folder?.lastPathComponent
+        }
+        expect(await opened([folder("clone", 0), folder("tree", 4, base)]) == "tree", "the one with changes")
+        expect(await opened([folder("old", 9, base), folder("new", 1, base + 60)]) == "new", "the one saved last")
+        expect(await opened([folder("clone", 0), folder("tree", 0)]) == "clone", "the first, with nothing in either")
+    }
+
+    await check("a worktree with no branch out shows its PR beside what's uncommitted") {
+        let origin = try ScratchRepo(bare: true)
+        let scratch = try ScratchRepo(clonedFrom: origin)
+        defer { [origin, scratch].forEach { $0.remove() } }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.sh("push", "-q", "origin", "main")
+        try scratch.sh("switch", "-q", "-c", "menus")
+        try scratch.write("a.txt", "2\n")
+        try scratch.commit("Menus")
+        try scratch.sh("push", "-q", "origin", "menus")
+        try scratch.sh("checkout", "-q", "--detach", "origin/menus")
+        try scratch.write("b.txt", "new\n")
+        let github = DiffGitHub()
+        github.details = details()
+        let target = DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .checkout(scratch.url), pullRequest: pullRequest())
+        let window = session(target, github: github, pr: nil)
+        await window.settle()
+        await window.loadDetails()
+        await window.settle()
+        expect(window.branch == "menus" && window.isDetached, window.branch)
+        expect(window.pullRequest?.number == pullRequest().number, "has its PR")
+        expect(window.isUncommitted && window.files.map(\.path) == ["b.txt"], "\(window.files.map(\.path))")
+        await window.reload()
+        expect(window.details != nil, "keeps the PR through a refresh")
+        window.look(at: .everything)
+        await window.settle()
+        expect(window.pane.files.map(\.path) == ["a.txt"], "\(window.pane.files.map(\.path))")
+        window.perform(.push)
+        await window.settle()
+        expect(window.toast?.isError == true, "still nothing to push from")
+        window.stop()
     }
 
     check("key presses name the same shortcuts the settings show") {
@@ -692,6 +891,36 @@ func sessionChecks() async {
         expect(await window.leave() == "main: Nope", "a failure is passed on")
     }
 
+    check("⌘K groups what's on the same card, whatever repo it's in") {
+        func place(_ title: String, _ branch: String, repo: String = "api", _ source: DiffTarget.Source, _ pr: PullRequest? = nil) -> Place {
+            Place(title: title, target: DiffTarget(owner: "acme", repo: repo, branch: branch, source: source, pullRequest: pr), changedFiles: 0)
+        }
+        let places = [
+            place("Unrelated", "other", .gitHub),
+            place("[WEB-12] Menus API", "menus-api", .gitHub, pullRequest(branch: "menus-api", number: 8)),
+            place("web-12-spike", "web-12-spike", .checkout(URL(fileURLWithPath: "/tmp/api-web-12"))),
+            place("web-123-later", "web-123-later", .gitHub),
+        ]
+        @MainActor func window(on branch: String) -> DiffSession {
+            DiffSession(
+                target: DiffTarget(owner: "acme", repo: "web", branch: branch, source: .gitHub),
+                settings: DiffSettings(UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!), services: DiffServices(
+                    client: { DiffGitHub() }, pullRequest: { _, _ in nil }, places: { places }, viewer: { Person(login: "sam") }, didChange: {},
+                    openWindow: { _ in }, openSettings: {}, isDark: { true }, highlighter: SyntaxHighlighter(nil), openURL: { _ in }
+                )
+            )
+        }
+        let session = window(on: "web-12-menus")
+        session.perform(.goTo)
+        let card = session.menuRows.filter { $0.section == "WEB-12" }
+        expect(card.map(\.title) == ["[WEB-12] Menus API", "web-12-spike"], "\(card.map(\.title))")
+        expect(card.map(\.detail) == ["api #8", "api-web-12"], "says which PR or folder: \(card.map(\.detail))")
+        expect(session.menuRows.map(\.title) == ["[WEB-12] Menus API", "web-12-spike", "Unrelated", "web-123-later"], "first, and only once: \(session.menuRows.map(\.title))")
+        let plain = window(on: "tidy")
+        plain.perform(.goTo)
+        expect(plain.menuRows.count == 4 && plain.menuRows.allSatisfy { $0.section == nil }, "no card, no group")
+    }
+
     await check("a long commit name warns but still commits") {
         func letters(_ count: Int) -> String { String(repeating: "a", count: count) }
         expect(SubjectLength("").warning == nil && SubjectLength(letters(50)).warning == nil, "50 is fine")
@@ -805,7 +1034,7 @@ func sessionChecks() async {
         expect(window.canAskReviewers && window.canMarkReady, "a draft shows both")
         expect(window.pickedReviewers.isEmpty && window.reviewersToAsk.isEmpty, "nobody by default")
         window.askReviewers()
-        _ = window.handle(KeyCombo("⌘R"))
+        _ = window.handle(KeyCombo("⇧⌘R"))
         await window.loadReviewers()
         expect(github.sent.isEmpty && window.overlay == .reviewers, "opening it asks nobody")
         expect(window.reviewerRows.map(\.name) == ["Team", "luke", "dana"], "teams first, never the author: \(window.reviewerRows.map(\.name))")
@@ -845,6 +1074,284 @@ func sessionChecks() async {
         let defaults = UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!
         DiffSettings(defaults).toggle(ReviewerChoice(id: "U2", name: "luke"), in: "sam/switchboard")
         expect(DiffSettings(defaults).reviewers["sam/switchboard"]?.map(\.name) == ["luke"], "kept between launches")
+    }
+
+    @MainActor func reviewing(_ github: DiffGitHub, author: String = "dana") async -> DiffSession {
+        github.details = details(author: author)
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub), github: github, pr: pullRequest(author: author))
+        await window.loadDetails()
+        return window
+    }
+
+    await check("⌘R opens the review and closes it, keeping what you wrote") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        expect(window.handle(KeyCombo("⌘R")) && window.overlay == .review, "opens")
+        window.reviewText = "Nice"
+        expect(window.handle(KeyCombo("⌘R"), isTyping: true) && window.overlay == nil, "closes")
+        expect(window.reviewText == "Nice" && github.sent.isEmpty, "kept, and not sent")
+    }
+
+    await check("approving needs no words, and a double press sends one") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        window.perform(.review)
+        window.submitReview(.approve)
+        window.submitReview(.approve)
+        try await Task.sleep(for: .milliseconds(100))
+        expect(github.sent == ["APPROVE PR7 at abc: "] && window.overlay == nil, "\(github.sent)")
+    }
+
+    await check("asking for changes or commenting needs words") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        window.perform(.review)
+        window.reviewText = " \n"
+        expect(!window.canSubmitReview(.requestChanges) && !window.canSubmitReview(.comment), "blank")
+        window.submitReview(.requestChanges)
+        window.reviewText = "Add a test"
+        window.submitReview(.requestChanges)
+        try await Task.sleep(for: .milliseconds(100))
+        expect(github.sent == ["REQUEST_CHANGES PR7 at abc: Add a test"] && window.reviewText.isEmpty, "\(github.sent)")
+    }
+
+    await check("your own PR only takes a comment") {
+        let github = DiffGitHub()
+        let window = await reviewing(github, author: "sam")
+        window.perform(.review)
+        window.reviewText = "Note to self"
+        expect(!window.canSubmitReview(.approve) && !window.canSubmitReview(.requestChanges), "GitHub refuses these")
+        window.submitReview(.approve)
+        window.submitReview(.comment)
+        try await Task.sleep(for: .milliseconds(100))
+        expect(github.sent == ["COMMENT PR7 at abc: Note to self"], "\(github.sent)")
+    }
+
+    await check("a review GitHub refuses stays open with its words") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        window.perform(.review)
+        window.reviewText = "Looks good"
+        github.refuses = true
+        window.submitReview(.approve)
+        try await Task.sleep(for: .milliseconds(100))
+        expect(window.overlay == .review && window.reviewText == "Looks good" && window.toast?.isError == true, "kept")
+    }
+
+    await check("a review is of the commit you opened it on") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        window.perform(.review)
+        github.details = details(headCommit: "def", author: "dana")
+        await window.loadDetails()
+        window.submitReview(.approve)
+        try await Task.sleep(for: .milliseconds(100))
+        expect(github.sent == ["APPROVE PR7 at abc: "], "\(github.sent)")
+    }
+
+    await check("a merged PR can't be reviewed") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        github.details = details(state: .merged, author: "dana")
+        await window.loadDetails()
+        window.perform(.review)
+        expect(!window.canReview && window.overlay == nil, "closed")
+    }
+
+    await check("⌘+ and ⌘- change the code size, with or without shift, even while typing") {
+        let window = await reviewing(DiffGitHub())
+        let start = window.settings.codeSize
+        expect(window.handle(KeyCombo("⌘+")) && window.settings.codeSize == start + 1, "bigger")
+        expect(window.handle(KeyCombo("⌘="), isTyping: true) && window.settings.codeSize == start + 2, "no shift needed")
+        expect(window.handle(KeyCombo("⌘-")) && window.settings.codeSize == start + 1, "smaller")
+    }
+
+    check("double-clicking the top bar fills the screen unless your Mac says otherwise") {
+        expect(TitleBarDoubleClick(setting: nil) == .fill, "never set")
+        expect(TitleBarDoubleClick(setting: "Maximize") == .fill, "zoom")
+        expect(TitleBarDoubleClick(setting: "Fill") == .fill, "fill")
+    }
+
+    check("double-clicking the top bar minimizes or does nothing when your Mac is set to") {
+        expect(TitleBarDoubleClick(setting: "Minimize") == .minimize, "minimize")
+        expect(TitleBarDoubleClick(setting: "None") == .nothing, "nothing")
+    }
+
+    await check("⌘= does what you gave it, once you have") {
+        let window = await reviewing(DiffGitHub())
+        let start = window.settings.codeSize
+        window.settings.setShortcut(KeyCombo("⌘="), for: .goTo)
+        expect(window.handle(KeyCombo("⌘=")) && window.overlay == .goTo && window.settings.codeSize == start, "yours wins")
+    }
+
+    check("code size stops at both ends and is kept between launches") {
+        let defaults = UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!
+        let settings = DiffSettings(defaults)
+        for _ in 0..<50 { settings.changeCodeSize(by: 1) }
+        expect(settings.codeSize == AppConfig.Diff.codeSizes.upperBound, "\(settings.codeSize)")
+        expect(DiffSettings(defaults).codeSize == settings.codeSize, "kept")
+        for _ in 0..<50 { settings.changeCodeSize(by: -1) }
+        expect(settings.codeSize == AppConfig.Diff.codeSizes.lowerBound, "\(settings.codeSize)")
+    }
+
+    check("code size changes the code and its rows, and nothing around it") {
+        let (small, big) = (CodeStyle(theme: .walnut, typography: Typography(preset: .all[0], size: .regular), families: [], codeSize: 13.5), CodeStyle(theme: .walnut, typography: Typography(preset: .all[0], size: .regular), families: [], codeSize: 20))
+        expect(big.font.pointSize > small.font.pointSize && big.lineHeight > small.lineHeight, "code")
+        expect(big.numberFont == small.numberFont && big.labelFont == small.labelFont, "the rest")
+    }
+
+    @MainActor func codeView() -> (view: CodeScrollView, resize: (CGFloat) -> Void) {
+        let body = (1...200).map { " line \($0)" }.joined(separator: "\n")
+        let files = DiffParser.parse(Data("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,201 +1,201 @@\n\(body)\n-a\n+b\n".utf8))
+        var content = CodeContent()
+        (content.key, content.files, content.rows) = ("x", files, DiffLayout().rows(for: files))
+        func style(_ size: CGFloat) -> CodeStyle { CodeStyle(theme: .walnut, typography: Typography(preset: .standard, size: .regular), families: [], codeSize: size) }
+        let view = CodeScrollView(style: style(13.5))
+        view.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        view.layoutSubtreeIfNeeded()
+        view.show(content, style: style(13.5), reveal: nil)
+        return (view, { view.show(content, style: style($0), reveal: nil) })
+    }
+
+    await check("a refresh while a whole file is on its way doesn't ask for it again") {
+        let github = longFile()
+        github.isSlow = true
+        let window = await reviewing(github)
+        while github.asked.isEmpty { await Task.yield() }
+        window.showPane()
+        await window.settle()
+        expect(github.asked.count == 1 && window.pane.files.first?.isWhole == true, "\(github.asked)")
+        window.stop()
+    }
+
+    await check("⌘F finds in the open file, and goes round with return and ⌘G") {
+        let window = await reviewing(longFile())
+        await window.settle()
+        expect(window.handle(KeyCombo("⌘F")) && window.find != nil, "opens")
+        window.isTypingFind = true
+        window.search(for: "LINE 3")
+        await window.settle()
+        expect(window.find?.matches.count == 11 && window.find?.index == 0, "\(String(describing: window.find))")
+        expect(window.pane.reveal?.place == .match(window.find!.matches[0]), "goes to it")
+        expect(window.handle(KeyCombo("↩"), isTyping: true) && window.find?.index == 1, "return")
+        expect(window.handle(KeyCombo("⇧↩"), isTyping: true) && window.find?.index == 0, "shift return")
+        expect(window.handle(KeyCombo("⇧⌘G")) && window.find?.index == 10, "back round to the last")
+        expect(window.handle(KeyCombo("⌘G")) && window.find?.index == 0, "and on to the first")
+        window.stop()
+    }
+
+    await check("finding opens the fold a match is hidden in") {
+        let window = await reviewing(longFile())
+        await window.settle()
+        window.perform(.wholeFile)
+        await window.settle()
+        let rows = window.pane.rows.count
+        window.perform(.find)
+        window.search(for: "line 5")
+        await window.settle()
+        expect(rows < 20 && window.pane.rows.count > rows && window.find?.matches.count == 1, "\(rows) then \(window.pane.rows.count)")
+        window.stop()
+    }
+
+    await check("escape closes find, and nothing found stays put") {
+        let window = await reviewing(longFile())
+        await window.settle()
+        window.perform(.find)
+        let reveal = window.pane.reveal
+        window.search(for: "nowhere")
+        await window.settle()
+        expect(window.find?.matches.isEmpty == true && window.find?.index == nil && window.pane.reveal == reveal, "nothing found")
+        window.perform(.nextMatch)
+        expect(window.find?.index == nil, "nothing to step to")
+        expect(window.handle(nil, isEscape: true) && window.find == nil, "closed")
+        window.stop()
+    }
+
+    await check("find follows you to the next file, and to edits, without moving you") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        for name in ["a", "b"] { try scratch.write("\(name).txt", lines(1...20)) }
+        try scratch.commit("Start")
+        for name in ["a", "b"] { try scratch.write("\(name).txt", lines(1...20, changing: [3: "fox", 15: name == "a" ? "fox" : "y"])) }
+        let window = session(in: scratch)
+        await window.settle()
+        window.perform(.find)
+        window.search(for: "fox")
+        await window.settle()
+        expect(window.find?.matches.count == 2 && window.find?.index == 0, "first file")
+        window.perform(.nextFile)
+        await window.settle()
+        expect(window.find?.matches.count == 1 && window.find?.index == nil, "second file")
+        expect(window.pane.reveal?.place == .change(ChangeRef(file: 0, change: 0)), "on its first change")
+        window.perform(.nextMatch)
+        expect(window.find?.index == 0, "then steps in")
+        try scratch.write("b.txt", lines(1...20, changing: [1: "fox", 3: "fox", 15: "y"]))
+        await window.settle()
+        expect(window.find?.matches.count == 2 && window.find?.index == 1, "still on the same one: \(String(describing: window.find?.index))")
+        window.stop()
+    }
+
+    @MainActor func mouse(_ type: NSEvent.EventType, _ x: CGFloat, row: Int, on view: CodeScrollView, clicks: Int = 1) -> NSEvent {
+        let point = view.canvas.convert(CGPoint(x: x, y: CGFloat(row) * 22 + 11), to: nil)
+        return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+    }
+
+    check("dragging over a change highlights it and doesn't scroll away") {
+        let (view, _) = codeView()
+        view.contentView.scroll(to: CGPoint(x: 0, y: 22 * 180))
+        var picked: [ChangeRef] = []
+        view.canvas.actions.select = { picked.append($0) }
+        view.canvas.mouseDown(with: mouse(.leftMouseDown, 72, row: 19, on: view))
+        view.canvas.mouseDragged(with: mouse(.leftMouseDragged, 300, row: 21, on: view))
+        view.canvas.mouseUp(with: mouse(.leftMouseUp, 300, row: 21, on: view))
+        expect(view.canvas.selectedText == "line 200\na\nb" && picked.isEmpty, "\(view.canvas.selectedText ?? "nil") \(picked)")
+        view.canvas.mouseDown(with: mouse(.leftMouseDown, 200, row: 20, on: view))
+        view.canvas.mouseUp(with: mouse(.leftMouseUp, 200, row: 20, on: view))
+        expect(picked == [ChangeRef(file: 0, change: 0)], "a click still picks it")
+    }
+
+    await check("⌘F looks for what's highlighted, starting from there") {
+        let window = await reviewing(longFile())
+        await window.settle()
+        let (view, _) = codeView()
+        window.reader.canvas = view.canvas
+        view.canvas.mouseDown(with: mouse(.leftMouseDown, 75, row: 4, on: view, clicks: 2))
+        expect(view.canvas.selectedText == "line", "\(view.canvas.selectedText ?? "nil")")
+        window.perform(.find)
+        await window.settle()
+        expect(window.find?.query == "line" && window.find?.index == 4, "\(String(describing: window.find?.index))")
+        window.stop()
+    }
+
+    check("a match far along a long line is brought into view") {
+        let long = String(repeating: "x", count: 400) + "needle"
+        let files = DiffParser.parse(Data("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,2 @@\n a\n+\(long)\n".utf8))
+        let style = CodeStyle(theme: .walnut, typography: Typography(preset: .standard, size: .regular), families: [])
+        let view = CodeScrollView(style: style)
+        view.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        view.layoutSubtreeIfNeeded()
+        var content = CodeContent()
+        (content.key, content.files, content.rows, content.find) = ("x", files, DiffLayout().rows(for: files), "needle")
+        view.show(content, style: style, reveal: nil)
+        let match = FindMatch(file: 0, isOld: false, line: 2, range: 400..<406)
+        guard let frame = view.canvas.frame(of: match) else { return expect(false, "no frame") }
+        view.show(content, style: style, reveal: DiffPaneModel.Reveal(place: .match(match), id: 1))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        let visible = view.contentView.bounds
+        expect(frame.minX > 800 && visible.minX + AppConfig.Diff.gutterWidth <= frame.minX && visible.maxX >= frame.maxX, "\(frame) in \(visible)")
+    }
+
+    check("changing the code size keeps the line you were reading at the top") {
+        let (view, resize) = codeView()
+        view.contentView.scroll(to: CGPoint(x: 0, y: 22 * 50))
+        resize(20.5)
+        expect(view.canvas.spot(at: view.contentView.bounds.minY + 1)?.row == 50, "\(view.contentView.bounds.minY)")
+    }
+
+    check("changing the code size at the top of a file stays at the top") {
+        let (view, resize) = codeView()
+        resize(20.5)
+        expect(view.contentView.bounds.minY == 0, "\(view.contentView.bounds.minY)")
     }
 
     await check("comments: a failed diff says so, and pins follow their line") {
@@ -987,6 +1494,26 @@ func sessionChecks() async {
         expect(links.url(for: picture)?.absoluteString == "https://private-user-images.githubusercontent.com/1?a=1&b=2", "the signed address")
         expect(links.url(for: "https://tracker.example/x.png") == nil && links.url(for: "https://evilgithubusercontent.com/x") == nil, "never a stranger's server")
         expect(TableLayout.fit([40, 500, 60], in: 300) == [40, 200, 60], "short columns keep their width")
+    }
+
+    check("emoji names turn into emoji, and :shipit: into its picture") {
+        expect(EmojiPiece.split("Go :shipit: now :sob:") == [.text("Go "), .picture("shipit"), .text(" now 😭")], "\(EmojiPiece.split("Go :shipit: now :sob:"))")
+        expect(EmojiPiece.url(for: "shipit")?.absoluteString == "https://github.githubassets.com/images/icons/emoji/shipit.png", "from GitHub")
+        expect(EmojiPiece.split(":+1::heart:!") == [.text("👍❤️!")], "side by side")
+    }
+
+    check("emoji names stay as typed wherever GitHub leaves them") {
+        for text in ["at 10:30:45", "a:100:b", "(:sob:)", ":nope:", ":SOB:", ": sob :", "::", ":"] {
+            expect(EmojiPiece.split(text) == [.text(text)], "\(text): \(EmojiPiece.split(text))")
+        }
+        expect(EmojiPiece.split(":nope: :sob:") == [.text(":nope: 😭")], "one unknown doesn't stop the next")
+    }
+
+    check("emoji names in code and web addresses are left alone") {
+        let text = "`:sob:` https://a.b/:sob: **:sob:**"
+        let styled = try AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        let shown = EmojiPiece.split(styled).map { if case .text(let text) = $0 { String(text.characters) } else { "?" } }.joined()
+        expect(shown == ":sob: https://a.b/:sob: 😭", shown)
     }
 
     check("what GitHub says about a stack, and why it says no") {

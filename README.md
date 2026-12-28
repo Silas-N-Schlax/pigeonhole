@@ -58,10 +58,12 @@ updates as you save.
   size of the code and nothing else.
 - **Sync** pulls and pushes. It never force pushes or switches branches.
 - **Look at anything** from the menu above the files: what isn't committed, the
-  entire PR or any one commit. 2 flips between the entire PR and your
+  entire PR or any one commit. A branch without a PR is compared with the one
+  it was cut from, so a new one starts out empty. 2 flips between the entire PR and your
   current changes, 3 opens the menu, and [ and ] step through the commits,
   latest first. You stay on the file you were reading.
 - **Stashes** open over the window to look through, apply, pop or delete.
+- **Where a PR goes** is at the top, next to its branch.
 - **The PR** opens over it too (⌘I), with its description, tables, pictures
   and all. Read, reply to and resolve comments, and merge from the bottom.
 - **Stacks** are PRs that build on each other. When yours do, one button makes

@@ -115,19 +115,14 @@ private struct PullRequestHeading: View {
                 SmallButton(symbol: "arrow.up.right.square", help: "Open on GitHub") { session.openOnGitHub() }
                 SmallButton(symbol: "xmark", help: "Close (esc)") { session.overlay = nil }
             }
+            HStack(spacing: 6) {
+                Text(pr.head).font(type.ui(13, .medium)).foregroundStyle(theme.dim).lineLimit(1).truncationMode(.middle).help(pr.head)
+                // A long branch name gives way before where it's going does.
+                MergeTarget(base: pr.base).layoutPriority(1)
+            }
             FlowLayout(spacing: 12) {
                 StandingChip(standing: standing)
                 Text("#\(String(pr.number))").monospacedDigit().frame(height: 22)
-                HStack(spacing: 6) {
-                    Text(pr.head).truncationMode(.middle)
-                    Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(theme.faint)
-                    Text(pr.base).truncationMode(.middle)
-                }
-                .font(type.mono(11.5))
-                .foregroundStyle(theme.dim)
-                .frame(maxWidth: 320)
-                .frame(height: 22)
-                .help("\(pr.head) goes into \(pr.base)")
                 // The chip already says so.
                 if pr.checks != .none, standing != .failing, standing != .running {
                     HStack(spacing: 6) {

@@ -3,6 +3,11 @@ import Carbon.HIToolbox
 import Foundation
 @testable import PigeonholeCore
 
+// Git finds your config through these, and a setting like pull.rebase would
+// change what the checks see. Set before anything runs git.
+setenv("HOME", "/var/empty", 1)
+unsetenv("XDG_CONFIG_HOME")
+
 // Run with `swift run PigeonholeChecks`. Exits non-zero if anything fails.
 // Name a group, like `swift run PigeonholeChecks repository`, to run only it.
 

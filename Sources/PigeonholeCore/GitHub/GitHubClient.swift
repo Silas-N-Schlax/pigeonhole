@@ -10,6 +10,8 @@ public protocol GitHubClient: Sendable {
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff]
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff]
+    /// Files as of a commit, by path, leaving out any that aren't text.
+    func fetchContents(owner: String, repo: String, commit: String, paths: [String]) async throws -> [String: String]
 
     func reply(to thread: String, body: String) async throws
     func comment(on pullRequest: String, body: String) async throws
@@ -37,6 +39,7 @@ public extension GitHubClient {
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails { throw GitHubError.http(404) }
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] { throw GitHubError.http(404) }
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff] { throw GitHubError.http(404) }
+    func fetchContents(owner: String, repo: String, commit: String, paths: [String]) async throws -> [String: String] { [:] }
     func reply(to thread: String, body: String) async throws { throw GitHubError.http(404) }
     func comment(on pullRequest: String, body: String) async throws { throw GitHubError.http(404) }
     func resolve(thread: String) async throws { throw GitHubError.http(404) }

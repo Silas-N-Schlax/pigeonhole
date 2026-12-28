@@ -38,6 +38,7 @@ extension DiffSession {
             settings.showsWholeFile.toggle()
             pane.layout.opened = []
             relayout()
+            if repository == nil { showPane() }
         case .sideBySide:
             settings.isSplit.toggle()
             relayout()

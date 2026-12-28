@@ -9,7 +9,14 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     var answer: ((Int) async throws -> PullRequestDetails)?
     var diffFails = false
     var stack: PullRequestStack?
+    var diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+    var contents: [String: String] = [:]
+    var asked: [String] = []
 
+    func fetchContents(owner: String, repo: String, commit: String, paths: [String]) async throws -> [String: String] {
+        asked.append("\(commit) \(paths.joined(separator: " "))")
+        return contents
+    }
     func fetchBoard() async throws -> Board { Board(viewer: "sam", mine: [], reviews: []) }
     func fetchRepos() async throws -> RepoCatalog { .empty }
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails {
@@ -19,7 +26,7 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     }
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] {
         if diffFails { throw GitHubError.http(406) }
-        return DiffParser.parse(Data("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n".utf8))
+        return DiffParser.parse(Data(diff.utf8))
     }
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff] {
         try await fetchDiff(owner: owner, repo: repo, number: 0)
@@ -97,6 +104,14 @@ private func session(_ target: DiffTarget, github: DiffGitHub = DiffGitHub(), pr
 @MainActor
 private func session(in repo: ScratchRepo) -> DiffSession {
     session(DiffTarget(owner: "acme", repo: "web", branch: "main", source: .checkout(repo.url)))
+}
+
+/// One change in the middle of a 40 line file, as GitHub sends it.
+private func longFile() -> DiffGitHub {
+    let github = DiffGitHub()
+    github.diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -19,3 +19,3 @@\n line 19\n-line 20\n+twenty\n line 21\n"
+    github.contents = ["x": lines(1...40, changing: [20: "twenty"])]
+    return github
 }
 
 @MainActor
@@ -323,6 +338,68 @@ func sessionChecks() async {
         expect(pr.threads.map(\.id) == ["t", "c"], "oldest first, empty reviews dropped: \(pr.threads.map(\.id))")
         expect(pr.threads[0].snippet == "gone" && pr.threads[0].isOnOldSide && pr.unresolvedCount == 1, "the line it's about")
         expect(pr.reviewers.map(\.verdict) == [.approved, .waiting] && pr.commitCount == 120 && pr.checks == .passing, "\(pr.reviewers)")
+    }
+
+    await check("Show whole file works on a PR that isn't on this Mac") {
+        let github = longFile()
+        github.details = details()
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub, pullRequest: pullRequest()), github: github)
+        window.settings.showsWholeFile = false
+        await window.checkForUpdates(quietly: true)
+        await window.settle()
+        expect(window.pane.files.first?.isWhole == false && github.asked.isEmpty, "only changes costs nothing extra")
+        window.perform(.wholeFile)
+        await window.settle()
+        expect(window.pane.files.first?.isWhole == true, "all of it")
+        expect(window.pane.rows.count == 42, "\(window.pane.rows.count) rows")
+        expect(github.asked == ["abc x"], "as of the PR's own commit, once: \(github.asked)")
+        window.perform(.wholeFile)
+        window.perform(.wholeFile)
+        await window.settle()
+        expect(github.asked.count == 1 && window.pane.rows.count == 42, "and it's kept: \(github.asked)")
+        window.stop()
+    }
+
+    await check("a PR opens on whole files when that's your setting") {
+        let github = longFile()
+        github.details = details()
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub, pullRequest: pullRequest()), github: github)
+        await window.checkForUpdates(quietly: true)
+        await window.settle()
+        expect(window.pane.files.first?.isWhole == true, "\(window.pane.rows.count) rows")
+        window.stop()
+    }
+
+    await check("staging leaves the history alone, and a commit from a terminal still shows") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.write("a.txt", "2\n")
+        let window = session(in: scratch)
+        await window.settle()
+        let reads = window.historyReads
+        window.toggle(window.work[0])
+        await window.settle()
+        expect(window.staged.count == 1 && window.historyReads == reads, "\(window.historyReads - reads) more reads")
+        try scratch.commit("From a terminal")
+        await window.settle()
+        expect(window.history.first?.subject == "From a terminal", "\(window.history.map(\.subject))")
+        try scratch.sh("branch", "-f", "elsewhere")
+        await window.settle()
+        expect(window.historyReads == reads + 2, "a ref that moved reads it again")
+        window.stop()
+    }
+
+    await check("a window with a PR knows what it merges into") {
+        let github = DiffGitHub()
+        github.details = details()
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub, pullRequest: pullRequest()), github: github, pr: pullRequest())
+        expect(window.mergesInto == nil, "not until GitHub says")
+        await window.checkForUpdates(quietly: true)
+        await window.settle()
+        expect(window.mergesInto == "main", "\(window.mergesInto ?? "nil")")
+        window.stop()
     }
 
     await check("cards find their folder, and a click does what Settings says") {

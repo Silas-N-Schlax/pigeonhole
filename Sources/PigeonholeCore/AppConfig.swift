@@ -148,6 +148,8 @@ public enum AppConfig {
         public static let maxRepoPages = 10
         /// Pages of 100 open PRs looked through for ones that build on yours.
         public static let maxStackPages = 3
+        /// Whole files asked for at once, to go with a PR's changes.
+        public static let filesPerPage = 25
         /// Pages of 100 conversations on one PR.
         public static let maxThreadPages = 10
     }

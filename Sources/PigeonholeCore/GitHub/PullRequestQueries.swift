@@ -103,6 +103,20 @@ extension Queries {
     """
 }
 
+extension Queries {
+    /// One request for many files, each under its own name.
+    static func contents(count: Int) -> String {
+        let names = (0..<count).map { "f\($0)" }
+        return """
+        query($owner: String!, $repo: String!, \(names.map { "$\($0): String!" }.joined(separator: ", "))) {
+          repository(owner: $owner, name: $repo) {
+            \(names.map { "\($0): object(expression: $\($0)) { ... on Blob { text isTruncated } }" }.joined(separator: "\n    "))
+          }
+        }
+        """
+    }
+}
+
 extension GitHubAPI {
     public func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails {
         let reply = try await send(Queries.pullRequest, variables: ["owner": owner, "repo": repo, "number": number])
@@ -187,11 +201,37 @@ extension GitHubAPI {
         try await diff(at: "repos/\(owner)/\(repo)/commits/\(commit)")
     }
 
+    public func fetchContents(owner: String, repo: String, commit: String, paths: [String]) async throws -> [String: String] {
+        let size = AppConfig.Search.filesPerPage
+        let pages = stride(from: 0, to: paths.count, by: size).map { Array(paths[$0..<min($0 + size, paths.count)]) }
+        var contents: [String: String] = [:]
+        for page in pages {
+            try Task.checkCancellation()
+            var variables = ["owner": owner, "repo": repo]
+            for (index, path) in page.enumerated() { variables["f\(index)"] = "\(commit):\(path)" }
+            let reply: ContentsData = try await post(Queries.contents(count: page.count), variables: variables)
+            for (index, path) in page.enumerated() {
+                guard let blob = reply.repository?["f\(index)"] ?? nil, blob.isTruncated == false else { continue }
+                contents[path] = blob.text
+            }
+        }
+        return contents
+    }
+
     private func diff(at path: String) async throws -> [FileDiff] {
         var request = URLRequest(url: endpoint.deletingLastPathComponent().appendingPathComponent(path))
         request.setValue("application/vnd.github.diff", forHTTPHeaderField: "Accept")
         return DiffParser.parse(try await load(request))
     }
+}
+
+private struct ContentsData: Decodable {
+    struct Blob: Decodable {
+        let text: String?
+        let isTruncated: Bool?
+    }
+
+    let repository: [String: Blob?]?
 }
 
 struct DetailsData: Decodable {

@@ -494,6 +494,39 @@ func repositoryChecks() async {
         expect(folders.count == 2, "a worktree has two git folders to watch")
     }
 
+    check("a short diff takes its missing lines from the file, first, middle and last") {
+        let short = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -4,3 +4,4 @@\n line 4\n-line 5\n+five\n+and a half\n line 6\n@@ -20,2 +21,1 @@\n line 20\n-line 21\n"
+        let file = DiffParser.parse(Data(short.utf8))[0]
+        let after = (1...30).filter { $0 != 21 }.map { $0 == 5 ? "five\nand a half\n" : "line \($0)\n" }.joined()
+        let whole = file.filled(from: Data(after.utf8))
+        expect(whole?.isWhole == true && whole?.changes == file.changes, "same changes, no gaps")
+        expect(whole?.lineCount == 32, "\(whole?.lineCount ?? 0) lines")
+        guard case .context(let last)? = whole?.segments.last else { return expect(false, "ends on what follows") }
+        expect(last.last?.text == "line 30" && last.last?.old == 30 && last.last?.new == 30, "both numbers: \(String(describing: last.last))")
+    }
+
+    check("a file that has moved on since the diff doesn't fill it") {
+        let short = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2 +2 @@\n-line 2\n+two\n"
+        let file = DiffParser.parse(Data(short.utf8))[0]
+        expect(file.filled(from: Data("line 1\nzwei\nline 3\n".utf8)) == nil, "another version")
+        expect(file.filled(from: Data("line 1\n".utf8)) == nil, "too short")
+    }
+
+    await check("one huge file doesn't cost the others their whole view") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("big.txt", String(repeating: String(repeating: "x", count: 99) + "\n", count: 70_000))
+        try scratch.write("small.txt", lines(1...40))
+        try scratch.commit("Start")
+        let start = try scratch.sh("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        try scratch.write("big.txt", String(repeating: String(repeating: "x", count: 99) + "\n", count: 70_000) + "end\n")
+        try scratch.write("small.txt", lines(1...40, changing: [20: "twenty"]))
+        try scratch.commit("Edit")
+        let files = try await scratch.repo.diff(from: start)
+        expect(files.map(\.path) == ["big.txt", "small.txt"] && files.map(\.isWhole) == [false, true], "\(files.map(\.isWhole))")
+        expect(files.last?.lineCount == 41, "\(files.last?.lineCount ?? 0)")
+    }
+
     check("GitHub's short diffs keep the gaps, renames, binaries and quoted names") {
         let text = """
         diff --git a/a b.txt b/a b.txt

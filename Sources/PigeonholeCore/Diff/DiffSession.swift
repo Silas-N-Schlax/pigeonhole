@@ -71,6 +71,14 @@ public final class DiffSession: Identifiable {
     @ObservationIgnored private var mergeCheck: Task<Void, Never>?
     var baseRef: String?
     var mergeBase: String?
+    /// What the history was last read at. Staging moves none of it, and
+    /// skipping the read is most of what makes staging quick.
+    private struct HistoryMark: Equatable {
+        let branch: String?, head: String?, refs: String, base: String?
+    }
+    @ObservationIgnored private var historyMark: HistoryMark?
+    /// For checks.
+    @ObservationIgnored private(set) var historyReads = 0
     /// Nil until the first look at the repo is done.
     var hasLoaded = false
 
@@ -158,6 +166,8 @@ public final class DiffSession: Identifiable {
     /// A file to jump to once the pane has it.
     @ObservationIgnored var wantedPath: String?
     @ObservationIgnored var cachedDiffs: [String: [FileDiff]] = [:]
+    /// Which of GitHub's diffs have had their missing lines put back.
+    @ObservationIgnored var filledDiffs: Set<String> = []
     @ObservationIgnored public var onToggleFullScreen: (() -> Void)?
     /// Shows somewhere else in this same window. Given a stack, it opens on
     /// the PR with that beside it.
@@ -186,6 +196,9 @@ public final class DiffSession: Identifiable {
     }
 
     var viewer: Person { services.viewer() }
+
+    /// The branch this PR goes into, once GitHub has said.
+    var mergesInto: String? { pullRequest == nil ? nil : details?.base }
 
     var isOnDefaultBranch: Bool { baseRef.map { $0.hasSuffix("/" + branch) } ?? target.isDefaultBranch }
 
@@ -270,25 +283,23 @@ public final class DiffSession: Identifiable {
             return
         }
         do {
-            let fresh = target.isEditable ? try await repository.status() : nil
+            let (isEditable, needsDraft) = (target.isEditable, message.isEmpty)
+            async let current = isEditable ? repository.status() : nil
+            async let kept = isEditable ? repository.stashes() : []
+            async let pointers = repository.refs()
+            async let merging = needsDraft ? repository.mergeMessage() : nil
+            let (fresh, found, refs, draft) = (try await current, try await kept, try await pointers, await merging)
             if let fresh, details != nil, fresh.branch != detailsBranch { forgetDetails() }
-            let ref = target.isEditable ? "HEAD" : await repository.reference(for: target.branch)
-            let name = target.isEditable ? fresh?.branch : target.branch
-            let base: String? = if details == nil, let name { await repository.forkRef(of: name) } else { await repository.baseRef(named: details?.base) }
-            let fork = base == nil ? nil : await repository.mergeBase(base!, ref)
-            let commits = try await repository.history(of: ref, base: base)
-            if target.isEditable {
-                let (found, state) = (try await repository.stashes(), try await repository.syncState(branch: fresh?.branch))
-                if found != stashes {
-                    stashes = found
-                    if overlay == .stashes, stash == nil { select(found.first) }
-                }
-                if state != sync { sync = state }
+            if found != stashes {
+                stashes = found
+                if overlay == .stashes, stash == nil { select(found.first) }
             }
-            baseRef = base
-            mergeBase = fork
-            if commits != history { history = commits }
-            if message.isEmpty, let draft = await repository.mergeMessage() { message = draft }
+            let mark = HistoryMark(branch: fresh?.branch, head: fresh?.head, refs: refs, base: details?.base)
+            if mark != historyMark {
+                try await readHistory(on: fresh?.branch)
+                historyMark = mark
+            }
+            if message.isEmpty, let draft { message = draft }
             if fresh != status {
                 let old = status
                 status = fresh
@@ -305,6 +316,26 @@ public final class DiffSession: Identifiable {
             hasLoaded = true
             show(error)
         }
+    }
+
+    private func readHistory(on current: String?) async throws {
+        guard let repository else { return }
+        historyReads += 1
+        let isEditable = target.isEditable
+        let ref = isEditable ? "HEAD" : await repository.reference(for: target.branch)
+        async let state = isEditable ? repository.syncState(branch: current) : SyncState()
+        let base: String? = if details == nil, let name = isEditable ? current : target.branch {
+            await repository.forkRef(of: name)
+        } else {
+            await repository.baseRef(named: details?.base)
+        }
+        async let fork = base == nil ? nil : repository.mergeBase(base!, ref)
+        async let past = repository.history(of: ref, base: base)
+        let (commits, shared, synced) = (try await past, await fork, try await state)
+        baseRef = base
+        mergeBase = shared
+        if commits != history { history = commits }
+        if synced != sync { sync = synced }
     }
 
     func checkForUpdates(quietly: Bool) async {
@@ -377,6 +408,7 @@ public final class DiffSession: Identifiable {
             if case .gitHub = target.source {
                 history = fresh.commits
                 cachedDiffs["pr"] = nil
+                filledDiffs.remove("pr")
                 keepScope()
             }
             showPane()

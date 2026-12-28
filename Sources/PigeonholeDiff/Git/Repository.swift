@@ -81,7 +81,16 @@ public struct Repository: Sendable {
         }
         let whole = try await read(context: DiffLimits.wholeFile)
         if whole.count <= DiffLimits.wholeBytes { return DiffParser.parse(whole) }
-        return DiffParser.parse(try await read(context: DiffLimits.shortContext))
+        let short = DiffParser.parse(try await read(context: DiffLimits.shortContext))
+        let sections = DiffParser.sections(whole)
+        guard sections.count == short.count else { return short }
+        // One bundle or lockfile shouldn't cost every other file its view.
+        var room = DiffLimits.wholeBytes
+        return zip(short, sections).map { file, section in
+            guard section.count <= DiffLimits.wholeFileBytes, section.count <= room else { return file }
+            room -= section.count
+            return DiffParser.parse(section).first ?? file
+        }
     }
 
     /// Whatever your git config says about diffs is for your terminal, and
@@ -191,18 +200,18 @@ public struct Repository: Sendable {
         return output.line
     }
 
+    /// Where every branch and tag points. While this and HEAD hold still, so
+    /// does the history, and reading it again would tell you nothing.
+    public func refs() async throws -> String {
+        try await git.run(["for-each-ref", "--format=%(refname) %(objectname) %(symref)"]).text
+    }
+
     /// Newest first. Commits past `base` are the branch's own.
     public func history(of ref: String = "HEAD", base: String?) async throws -> [Commit] {
         guard await exists(ref) else { return [] }
-        let own: Set<String>
-        if let base {
-            own = Set(try await git.run(["rev-list", "--max-count=\(DiffLimits.history)", ref, "^" + base]).text
-                .split(separator: "\n").map(String.init))
-        } else {
-            own = []
-        }
-        let local = Set(try await git.run(["rev-list", "--max-count=\(DiffLimits.history)", ref, "--not", "--remotes"]).text
-            .split(separator: "\n").map(String.init))
+        async let past = base == nil ? [] : ids([ref, "^" + base!])
+        async let unpushed = ids([ref, "--not", "--remotes"])
+        let (own, local) = try await (past, unpushed)
         let limit = max(own.count + DiffLimits.historyPastBase, DiffLimits.historyMinimum)
         return try await log([ref, "--max-count=\(limit)"]).map {
             var commit = $0
@@ -210,6 +219,10 @@ public struct Repository: Sendable {
             commit.isPushed = !local.contains($0.id)
             return commit
         }
+    }
+
+    private func ids(_ range: [String]) async throws -> Set<String> {
+        Set(try await git.run(["rev-list", "--max-count=\(DiffLimits.history)"] + range).text.split(separator: "\n").map(String.init))
     }
 
     private func log(_ range: [String]) async throws -> [Commit] {
@@ -274,8 +287,9 @@ public struct Repository: Sendable {
         guard let branch, await exists("HEAD") else { return state }
         if let remote = await remoteBranch(for: branch) {
             state.isPublished = true
-            state.incoming = try await log(["HEAD..\(remote.ref)", "--max-count=\(DiffLimits.history)"])
-            state.outgoing = try await log(["\(remote.ref)..HEAD", "--max-count=\(DiffLimits.history)"])
+            async let incoming = log(["HEAD..\(remote.ref)", "--max-count=\(DiffLimits.history)"])
+            async let outgoing = log(["\(remote.ref)..HEAD", "--max-count=\(DiffLimits.history)"])
+            (state.incoming, state.outgoing) = try await (incoming, outgoing)
         } else {
             state.outgoing = try await log(["HEAD", "--not", "--remotes", "--max-count=\(DiffLimits.history)"])
         }
@@ -290,7 +304,7 @@ public struct Repository: Sendable {
     /// Git's own draft of a merge commit's message, while one is underway.
     public func mergeMessage() async -> String? {
         guard let path = try? await git.run(["rev-parse", "--path-format=absolute", "--git-path", "MERGE_MSG"]).line,
-              await exists("MERGE_HEAD"),
+              FileManager.default.fileExists(atPath: path), await exists("MERGE_HEAD"),
               let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         return text.split(separator: "\n", omittingEmptySubsequences: false)
             .filter { !$0.hasPrefix("#") }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -302,6 +316,7 @@ public enum DiffLimits {
     static let shortContext = 3
     /// Past this, reading whole files costs more than it shows.
     static let wholeBytes = 6_000_000
+    static let wholeFileBytes = 1_000_000
     static let history = 500
     static let historyPastBase = 20
     static let historyMinimum = 50

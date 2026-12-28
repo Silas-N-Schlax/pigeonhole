@@ -172,6 +172,7 @@ struct DiffHeader: View {
         }
         .padding(.horizontal, 12)
         .frame(height: AppConfig.Diff.headerHeight)
+        .background(TitleBar { session.perform(.fullScreen) })
     }
 
     private func count(_ symbol: String, _ value: Int) -> some View {

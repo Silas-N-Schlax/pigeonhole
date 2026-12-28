@@ -1047,6 +1047,17 @@ func sessionChecks() async {
         expect(window.handle(KeyCombo("⌘-")) && window.settings.codeSize == start + 1, "smaller")
     }
 
+    check("double-clicking the top bar fills the screen unless your Mac says otherwise") {
+        expect(TitleBarDoubleClick(setting: nil) == .fill, "never set")
+        expect(TitleBarDoubleClick(setting: "Maximize") == .fill, "zoom")
+        expect(TitleBarDoubleClick(setting: "Fill") == .fill, "fill")
+    }
+
+    check("double-clicking the top bar minimizes or does nothing when your Mac is set to") {
+        expect(TitleBarDoubleClick(setting: "Minimize") == .minimize, "minimize")
+        expect(TitleBarDoubleClick(setting: "None") == .nothing, "nothing")
+    }
+
     await check("⌘= does what you gave it, once you have") {
         let window = await reviewing(DiffGitHub())
         let start = window.settings.codeSize

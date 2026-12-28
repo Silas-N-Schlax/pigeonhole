@@ -63,7 +63,8 @@ updates as you save.
   current changes, 3 opens the menu, and [ and ] step through the commits,
   latest first. You stay on the file you were reading.
 - **Stashes** open over the window to look through, apply, pop or delete.
-- **Where a PR goes** is at the top, next to its branch.
+- **Where a PR goes** is at the top, next to its branch. Double-click
+  that bar to fill the screen, and again to go back.
 - **The PR** opens over it too (⌘I), with its description, tables, pictures
   and all. Read, reply to and resolve comments, and merge from the bottom.
 - **Stacks** are PRs that build on each other. When yours do, one button makes

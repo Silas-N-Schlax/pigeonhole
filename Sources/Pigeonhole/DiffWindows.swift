@@ -48,7 +48,7 @@ final class DiffWindows: NSObject, NSWindowDelegate {
             }
         }
         observer = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
-            finish(after: AppConfig.Dock.arrivalDelay)
+            MainActor.assumeIsolated { finish(after: AppConfig.Dock.arrivalDelay) }
         }
         finish(after: AppConfig.Dock.arrivalPatience)
         NSApp.hide(nil)

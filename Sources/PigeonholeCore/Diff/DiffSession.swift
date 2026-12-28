@@ -273,7 +273,8 @@ public final class DiffSession: Identifiable {
             let fresh = target.isEditable ? try await repository.status() : nil
             if let fresh, details != nil, fresh.branch != detailsBranch { forgetDetails() }
             let ref = target.isEditable ? "HEAD" : await repository.reference(for: target.branch)
-            let base = await repository.baseRef(named: details?.base)
+            let name = target.isEditable ? fresh?.branch : target.branch
+            let base: String? = if details == nil, let name { await repository.forkRef(of: name) } else { await repository.baseRef(named: details?.base) }
             let fork = base == nil ? nil : await repository.mergeBase(base!, ref)
             let commits = try await repository.history(of: ref, base: base)
             if target.isEditable {
@@ -455,8 +456,8 @@ public final class DiffSession: Identifiable {
         if history.indices.contains(next) { look(at: .commit(history[next].id)) }
     }
 
-    /// The entire PR, or back to what's uncommitted if that's showing. With
-    /// no commits of its own, a branch shows its latest one instead.
+    /// The entire PR, or back to what's uncommitted if that's showing. The
+    /// default branch shows its latest commit instead.
     func toggleEverything() {
         look(at: scope == .everything || (ownCommits.isEmpty && !isUncommitted) ? .uncommitted : .everything)
     }
@@ -474,10 +475,14 @@ public final class DiffSession: Identifiable {
         return history.first { $0.id == id }
     }
 
-    /// The branch as a whole only means something once it has commits.
+    /// Cut from somewhere, with no commits of its own yet.
+    var isEmptyBranch: Bool { baseRef != nil && ownCommits.isEmpty && !isDetached && !isOnDefaultBranch }
+
+    /// The default branch has no commits of its own, so its latest stands
+    /// in. On a new branch that would be someone else's work.
     private func keepScope() {
         guard !isUncommitted, pickedCommit == nil else { return }
-        if ownCommits.isEmpty, let first = history.first {
+        if ownCommits.isEmpty, !isEmptyBranch, let first = history.first {
             scope = .commit(first.id)
         } else {
             scope = .everything

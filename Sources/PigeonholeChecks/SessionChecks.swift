@@ -235,6 +235,36 @@ func sessionChecks() async {
         expect(!reader.isUncommitted && current == "menus\n", "and can't be changed")
     }
 
+    await check("a new branch cut from another opens on nothing, not the other's work") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.sh("switch", "-q", "-c", "parent")
+        try scratch.write("b.txt", "b\n")
+        try scratch.commit("Parent's")
+        try scratch.sh("switch", "-q", "-c", "fresh")
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "fresh", source: .checkout(scratch.url)))
+        await window.settle()
+        expect(window.isUncommitted && window.pane.files.isEmpty, "\(window.scope) \(window.pane.files.map(\.path))")
+        window.perform(.history)
+        await window.settle()
+        expect(window.scope == .everything && window.pane.files.isEmpty, "\(window.scope) \(window.pane.files.map(\.path))")
+        window.stop()
+    }
+
+    await check("a new branch that isn't checked out shows nothing, not the latest commit") {
+        let scratch = try ScratchRepo()
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "1\n")
+        try scratch.commit("Start")
+        try scratch.sh("branch", "fresh")
+        let reader = session(DiffTarget(owner: "acme", repo: "web", branch: "fresh", source: .branch(in: scratch.url)))
+        await reader.settle()
+        expect(reader.scope == .everything && reader.pane.files.isEmpty, "\(reader.scope) \(reader.pane.files.map(\.path))")
+        reader.stop()
+    }
+
     await check("a PR that isn't on this Mac reads from GitHub, replies, resolves and merges") {
         let github = DiffGitHub()
         github.details = details(methods: [.merge, .rebase])

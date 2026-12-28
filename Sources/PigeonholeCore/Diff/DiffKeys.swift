@@ -61,6 +61,9 @@ extension DiffSession {
 
     private static let commitsInGoTo = 8
 
+    /// Nil when all that's known is the commit the branch was cut from.
+    private var baseName: String? { baseRef.flatMap { $0.hasPrefix("refs/") ? FilePath.name($0) : nil } }
+
     private func scopeRows(_ matches: (String) -> Bool) -> [GoToMenu.Row] {
         var rows: [GoToMenu.Row] = []
         if target.isEditable {
@@ -71,7 +74,7 @@ extension DiffSession {
         if !own.isEmpty {
             rows.append(GoToMenu.Row(id: "everything", title: everythingTitle, detail: plural(max(own.count, details?.commitCount ?? 0), "commit"), action: .scope(.everything)))
         }
-        let base = own.isEmpty ? "Commits" : "Before this, on \(baseRef.map(FilePath.name) ?? "the base branch")"
+        let base = own.isEmpty ? "Commits" : "Before this, on \(baseName ?? "the base branch")"
         return rows.filter { matches($0.title) } + commitRows(own, matches, section: "Commits")
             + commitRows(history.filter { !$0.isOwn }, matches, section: base)
     }

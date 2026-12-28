@@ -133,6 +133,49 @@ public struct Repository: Sendable {
         return nil
     }
 
+    /// What a branch without a PR was cut from: the default branch, unless
+    /// it started from another one that isn't merged yet. Counting that
+    /// one's commits as its own could show you the whole codebase.
+    public func forkRef(of branch: String) async -> String? {
+        let main = await baseRef()
+        guard let main, Checkout.branchName(main) != branch,
+              let start = await startingPoint(of: branch, main: main) else { return main }
+        let tip = "refs/heads/\(branch)"
+        guard let own = await commitCount(of: tip, since: start), let all = await commitCount(of: tip, since: main) else { return main }
+        return own < all ? start : main
+    }
+
+    /// Where git's own log says the branch began. It only remembers
+    /// branches made here, and only for so long.
+    private func startingPoint(of branch: String, main: String) async -> String? {
+        guard let log = try? await git.attempt(["reflog", "show", "--format=%H%x1f%gs", "refs/heads/\(branch)", "--"]), log.status == 0 else { return nil }
+        for line in log.text.split(separator: "\n") {
+            let fields = line.split(separator: "\u{1f}", maxSplits: 1).map(String.init)
+            guard fields.count == 2, let mark = ["branch: Created from ", "branch: Reset to "].first(where: fields[1].hasPrefix) else { continue }
+            let source = String(fields[1].dropFirst(mark.count))
+            // Its own copy on GitHub, so it began before it got here.
+            if source.hasSuffix("/" + branch) { return nil }
+            if source != "HEAD", let ref = try? await git.attempt(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", source]).line,
+               ref.hasPrefix("refs/") {
+                return Checkout.branchName(ref) == Checkout.branchName(main) ? nil : ref
+            }
+            return await isOnAnotherBranch(fields[0], than: [branch, Checkout.branchName(main)]) ? fields[0] : nil
+        }
+        return nil
+    }
+
+    /// Commits made on main by mistake and then moved to a new branch are
+    /// only on those two, and still belong to the new one.
+    private func isOnAnotherBranch(_ commit: String, than names: [String]) async -> Bool {
+        guard let refs = try? await git.attempt(["for-each-ref", "--contains", commit, "--format=%(refname)", "refs/heads", "refs/remotes"]).text else { return false }
+        return refs.split(separator: "\n").contains { ref in !names.contains { ref.hasSuffix("/" + $0) } }
+    }
+
+    private func commitCount(of ref: String, since base: String) async -> Int? {
+        guard let output = try? await git.attempt(["rev-list", "--count", ref, "^" + base]), output.status == 0 else { return nil }
+        return Int(output.line)
+    }
+
     /// Your copy of a branch if you have one, or else GitHub's.
     public func reference(for branch: String) async -> String {
         let local = "refs/heads/\(branch)"

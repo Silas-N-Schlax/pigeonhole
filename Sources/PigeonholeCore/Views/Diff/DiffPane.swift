@@ -127,6 +127,9 @@ struct DiffPane: View {
                 }
             } else if !session.isUncommitted, session.history.isEmpty {
                 Text("No commits yet").font(type.ui(14, .semibold)).foregroundStyle(theme.text)
+            } else if session.scope == .everything, session.isEmptyBranch {
+                Text("Nothing on this branch yet").font(type.ui(14, .semibold)).foregroundStyle(theme.text)
+                Text("Commits show up here as you make them")
             } else if !session.pane.key.isEmpty {
                 Text("No files changed").font(type.ui(14, .semibold)).foregroundStyle(theme.text)
             }

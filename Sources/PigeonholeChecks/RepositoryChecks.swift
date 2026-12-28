@@ -12,6 +12,23 @@ private func refuses(_ needle: String, _ body: () async throws -> Void, line: In
     }
 }
 
+/// `parent` is out, two commits past `main`.
+private func stackedRepo() throws -> ScratchRepo {
+    let scratch = try ScratchRepo()
+    try scratch.write("a.txt", "a\n")
+    try scratch.commit("Start")
+    try scratch.sh("switch", "-q", "-c", "parent")
+    for name in ["one", "two"] {
+        try scratch.write("\(name).txt", "\(name)\n")
+        try scratch.commit(name)
+    }
+    return scratch
+}
+
+private func ownSubjects(_ scratch: ScratchRepo, _ base: String?) async throws -> [String] {
+    try await scratch.repo.history(base: base).filter(\.isOwn).map(\.subject)
+}
+
 @MainActor
 func repositoryChecks() async {
     await check("status reads staged, unstaged, new, renamed and deleted files, odd names included") {
@@ -368,6 +385,60 @@ func repositoryChecks() async {
         expect(try await repo.diff(from: fork!).map(\.path) == ["b.txt", "c.txt", "d.txt"], "whole branch")
         let first = try await repo.diff(of: history.last!)
         expect(first.map(\.path) == ["a.txt"] && first[0].status == .added, "the root commit has a diff")
+    }
+
+    await check("a new branch cut from another branch has nothing of its own") {
+        let scratch = try stackedRepo()
+        defer { scratch.remove() }
+        try scratch.sh("switch", "-q", "-c", "fresh")
+        let base = await scratch.repo.forkRef(of: "fresh")
+        expect(try await ownSubjects(scratch, base) == [], "\(try await ownSubjects(scratch, base))")
+    }
+
+    await check("a branch cut from another by name follows it, and keeps its own commits") {
+        let scratch = try stackedRepo()
+        defer { scratch.remove() }
+        try scratch.sh("switch", "-q", "-c", "fresh", "parent")
+        try scratch.write("mine.txt", "mine\n")
+        try scratch.commit("Mine")
+        let base = await scratch.repo.forkRef(of: "fresh")
+        expect(base == "refs/heads/parent", "\(base ?? "nil")")
+        expect(try await ownSubjects(scratch, base) == ["Mine"], "\(try await ownSubjects(scratch, base))")
+    }
+
+    await check("a branch with children still owns its commits") {
+        let scratch = try stackedRepo()
+        defer { scratch.remove() }
+        try scratch.sh("switch", "-q", "-c", "child")
+        try scratch.sh("switch", "-q", "parent")
+        let base = await scratch.repo.forkRef(of: "parent")
+        expect(base == "refs/heads/main", "\(base ?? "nil")")
+    }
+
+    await check("commits made on main by mistake go with the branch you move them to") {
+        let origin = try ScratchRepo(bare: true)
+        defer { origin.remove() }
+        let scratch = try ScratchRepo(clonedFrom: origin)
+        defer { scratch.remove() }
+        try scratch.write("a.txt", "a\n")
+        try scratch.commit("Start")
+        try scratch.sh("push", "-q", "-u", "origin", "HEAD:main")
+        try scratch.write("b.txt", "b\n")
+        try scratch.commit("Mine")
+        try scratch.sh("switch", "-q", "-c", "topic")
+        let base = await scratch.repo.forkRef(of: "topic")
+        expect(base == "refs/remotes/origin/main", "\(base ?? "nil")")
+    }
+
+    await check("someone else's branch, checked out here, owns all its commits") {
+        let origin = try stackedRepo()
+        defer { origin.remove() }
+        try origin.sh("switch", "-q", "main")
+        let scratch = try ScratchRepo(clonedFrom: origin)
+        defer { scratch.remove() }
+        try scratch.sh("switch", "-q", "parent")
+        let base = await scratch.repo.forkRef(of: "parent")
+        expect(base == "refs/remotes/origin/main", "\(base ?? "nil")")
     }
 
     await check("a conflicted pull says so, blocks discarding, and commits once sorted out") {

@@ -25,7 +25,38 @@ final class DiffWindows: NSObject, NSWindowDelegate {
     func open(_ target: DiffTarget) {
         lastTarget = target
         let window = window(on: target) ?? make(target)
+        if NSApp.activationPolicy() == .regular || !NSApp.isActive { return present(window) }
+        stepBack { [weak self, weak window] in
+            // Closed in the moment since.
+            guard let self, let window, windows.contains(window) else { return }
+            present(window)
+        }
+    }
+
+    /// macOS puts an app at the front of ⌘Tab as it comes forward. Opened
+    /// from the board we already are, so joining the list then would leave
+    /// us last in it for good. This lets us come forward again as part of it.
+    private func stepBack(then arrive: @escaping @MainActor () -> Void) {
+        var hasArrived = false
+        var observer: NSObjectProtocol?
+        func finish(after delay: Double) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if let observer { NotificationCenter.default.removeObserver(observer) }
+                guard !hasArrived else { return }
+                hasArrived = true
+                MainActor.assumeIsolated(arrive)
+            }
+        }
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+            finish(after: AppConfig.Dock.arrivalDelay)
+        }
+        finish(after: AppConfig.Dock.arrivalPatience)
+        NSApp.hide(nil)
+    }
+
+    private func present(_ window: DiffWindow) {
         NSApp.setActivationPolicy(.regular)
+        NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)

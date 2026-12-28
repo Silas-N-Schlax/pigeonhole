@@ -118,6 +118,14 @@ public enum AppConfig {
         public static let subjectCutoff = 72
     }
 
+    public enum Dock {
+        /// Long enough for the app behind to finish coming forward. Sooner,
+        /// and it can take the focus back.
+        public static let arrivalDelay = 0.1
+        /// How long to wait for another app to come forward at all.
+        public static let arrivalPatience = 0.3
+    }
+
     public enum Refresh {
         public static let minuteOptions = [2, 5, 10]
         public static let defaultMinutes = 5

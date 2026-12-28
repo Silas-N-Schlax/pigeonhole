@@ -124,12 +124,18 @@ extension DiffSession {
         guard repository == nil, settings.showsWholeFile, let (name, commit) = remoteDiff, !filledDiffs.contains(name) else { return }
         let paths = pane.files.filter { !$0.isBinary && ![.added, .deleted].contains($0.status) && !$0.changes.isEmpty }.map(\.path)
         guard !paths.isEmpty else { return }
+        let request = "\(name) \(commit)"
+        let task = filling[request] ?? Task { [services, target] in
+            try await services.client().fetchContents(owner: target.owner, repo: target.repo, commit: commit, paths: paths)
+        }
+        filling[request] = task
         do {
-            let contents = try await services.client().fetchContents(owner: target.owner, repo: target.repo, commit: commit, paths: paths)
+            let contents = try await task.value
             guard !Task.isCancelled else { return }
             let files = pane.files.map { file in contents[file.path].flatMap { file.filled(from: Data($0.utf8)) } ?? file }
             cachedDiffs[name] = files
             filledDiffs.insert(name)
+            filling[request] = nil
             guard files != pane.files else { return }
             pane.files = files
             let isAtTop = isOpening && pane.current == pane.changes.first
@@ -139,6 +145,7 @@ extension DiffSession {
             lookAgain()
             recolor()
         } catch {
+            filling[request] = nil
             guard !Task.isCancelled else { return }
             show(error)
         }

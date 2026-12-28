@@ -173,6 +173,9 @@ public final class DiffSession: Identifiable {
     @ObservationIgnored var cachedDiffs: [String: [FileDiff]] = [:]
     /// Which of GitHub's diffs have had their missing lines put back.
     @ObservationIgnored var filledDiffs: Set<String> = []
+    /// Lines on their way from GitHub. A refresh meanwhile waits for them
+    /// rather than asking again.
+    @ObservationIgnored var filling: [String: Task<[String: String], Error>] = [:]
     @ObservationIgnored public var onToggleFullScreen: (() -> Void)?
     /// Shows somewhere else in this same window. Given a stack, it opens on
     /// the PR with that beside it.

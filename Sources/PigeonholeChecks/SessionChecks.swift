@@ -891,6 +891,36 @@ func sessionChecks() async {
         expect(await window.leave() == "main: Nope", "a failure is passed on")
     }
 
+    check("⌘K groups what's on the same card, whatever repo it's in") {
+        func place(_ title: String, _ branch: String, repo: String = "api", _ source: DiffTarget.Source, _ pr: PullRequest? = nil) -> Place {
+            Place(title: title, target: DiffTarget(owner: "acme", repo: repo, branch: branch, source: source, pullRequest: pr), changedFiles: 0)
+        }
+        let places = [
+            place("Unrelated", "other", .gitHub),
+            place("[WEB-12] Menus API", "menus-api", .gitHub, pullRequest(branch: "menus-api", number: 8)),
+            place("web-12-spike", "web-12-spike", .checkout(URL(fileURLWithPath: "/tmp/api-web-12"))),
+            place("web-123-later", "web-123-later", .gitHub),
+        ]
+        @MainActor func window(on branch: String) -> DiffSession {
+            DiffSession(
+                target: DiffTarget(owner: "acme", repo: "web", branch: branch, source: .gitHub),
+                settings: DiffSettings(UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!), services: DiffServices(
+                    client: { DiffGitHub() }, pullRequest: { _, _ in nil }, places: { places }, viewer: { Person(login: "sam") }, didChange: {},
+                    openWindow: { _ in }, openSettings: {}, isDark: { true }, highlighter: SyntaxHighlighter(nil), openURL: { _ in }
+                )
+            )
+        }
+        let session = window(on: "web-12-menus")
+        session.perform(.goTo)
+        let card = session.menuRows.filter { $0.section == "WEB-12" }
+        expect(card.map(\.title) == ["[WEB-12] Menus API", "web-12-spike"], "\(card.map(\.title))")
+        expect(card.map(\.detail) == ["api #8", "api-web-12"], "says which PR or folder: \(card.map(\.detail))")
+        expect(session.menuRows.map(\.title) == ["[WEB-12] Menus API", "web-12-spike", "Unrelated", "web-123-later"], "first, and only once: \(session.menuRows.map(\.title))")
+        let plain = window(on: "tidy")
+        plain.perform(.goTo)
+        expect(plain.menuRows.count == 4 && plain.menuRows.allSatisfy { $0.section == nil }, "no card, no group")
+    }
+
     await check("a long commit name warns but still commits") {
         func letters(_ count: Int) -> String { String(repeating: "a", count: count) }
         expect(SubjectLength("").warning == nil && SubjectLength(letters(50)).warning == nil, "50 is fine")

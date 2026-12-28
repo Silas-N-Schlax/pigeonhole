@@ -85,7 +85,8 @@ worktree that's on the PR's commit without its branch checked out.
   that makes it ready for review.
 - **⌘K** goes to another branch or PR, a file or a command. It stays in the
   same window; ⌃-click, or ⌃↩, opens a new one. A card on the board always
-  gets its own.
+  gets its own. PRs, branches and worktrees with the same card number, like
+  KATT-1234, are grouped at the top, whatever repo they're in.
 - **Windows stay open** when you click away, unlike the board. ⌘Tab comes back
   to them, and ⌘` and ⇧⌘` step through the ones you have open.
 - **?** lists every shortcut, and Settings can change them. **⌥⌘G** shows or

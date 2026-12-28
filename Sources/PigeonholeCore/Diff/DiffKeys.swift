@@ -45,8 +45,13 @@ extension DiffSession {
                 }
             }
         let here = Set((stack?.layers ?? []).compactMap { target(for: $0)?.id } + [target.id])
-        let places = services.places().filter { !here.contains($0.id) && (words.isEmpty || matches("\($0.title) \($0.target.branch) \($0.target.repoLabel)")) }
-            .map { GoToMenu.Row(id: "place " + $0.id, title: $0.title, detail: $0.target.repo, section: words.isEmpty && layers.isEmpty ? nil : "Go to", isDirty: $0.changedFiles > 0, action: .place($0.target)) }
+        let found = services.places().filter { !here.contains($0.id) && (words.isEmpty || matches("\($0.title) \($0.target.branch) \($0.target.repoLabel)")) }
+        let ticket = ticketKey
+        let sameCard = found.filter { ticket != nil && $0.ticketKey == ticket }
+            .map { GoToMenu.Row(id: "place " + $0.id, title: $0.title, detail: $0.whereabouts, section: ticket, isDirty: $0.changedFiles > 0, action: .place($0.target)) }
+        let hasGroups = !words.isEmpty || !layers.isEmpty || !sameCard.isEmpty
+        let places = sameCard + found.filter { ticket == nil || $0.ticketKey != ticket }
+            .map { GoToMenu.Row(id: "place " + $0.id, title: $0.title, detail: $0.target.repo, section: hasGroups ? "Go to" : nil, isDirty: $0.changedFiles > 0, action: .place($0.target)) }
         guard !words.isEmpty else { return layers + places }
         let files: [GoToMenu.Row] = isUncommitted
             ? files.filter { matches($0.path) }.map {
@@ -60,6 +65,8 @@ extension DiffSession {
     }
 
     private static let commitsInGoTo = 8
+
+    private var ticketKey: String? { TicketKey.of(title: details?.title ?? pullRequest?.title, branch: branch) }
 
     /// Nil when all that's known is the commit the branch was cut from.
     private var baseName: String? { baseRef.flatMap { $0.hasPrefix("refs/") ? FilePath.name($0) : nil } }

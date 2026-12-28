@@ -24,6 +24,7 @@ struct CodeContent {
     var fresh: [String: Set<Int>] = [:]
     var freshAt = Date.distantPast
     var wraps = false
+    var codeSize = AppConfig.Diff.codeSize
     var pins: [CommentPin] = []
     var avatars: [String: NSImage] = [:]
     /// Which buttons float over a change, if any.
@@ -207,6 +208,17 @@ final class CodeCanvas: NSView {
         var last = first
         while last + 1 < content.rows.count, content.rows[last + 1].change == change { last += 1 }
         return tops[first]...tops[last + 1]
+    }
+
+    /// Which row is at a height and how far into it, to find the same spot
+    /// again once the rows have changed size.
+    func spot(at y: CGFloat) -> (row: Int, part: CGFloat)? {
+        row(at: y).map { ($0, (y - tops[$0]) / (tops[$0 + 1] - tops[$0])) }
+    }
+
+    func height(of spot: (row: Int, part: CGFloat)) -> CGFloat? {
+        guard content.rows.indices.contains(spot.row) else { return nil }
+        return tops[spot.row] + spot.part * (tops[spot.row + 1] - tops[spot.row])
     }
 
     func file(at y: CGFloat) -> Int? { row(at: y).map { content.rows[$0].file } }

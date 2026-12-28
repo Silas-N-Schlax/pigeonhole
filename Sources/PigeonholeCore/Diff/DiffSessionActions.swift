@@ -26,6 +26,7 @@ extension DiffSession {
         case .pull: pull()
         case .stashes: if target.isEditable { toggle(.stashes) }
         case .pullRequest: if pullRequest != nil { toggle(.pullRequest) }
+        case .review: if canReview { toggle(.review) }
         case .reviewers: if canAskReviewers { toggle(.reviewers) }
         case .goTo: toggle(.goTo)
         case .scopes: toggle(.scope)
@@ -41,6 +42,8 @@ extension DiffSession {
             settings.isSplit.toggle()
             relayout()
         case .wrap: settings.wraps.toggle()
+        case .largerCode: settings.changeCodeSize(by: 1)
+        case .smallerCode: settings.changeCodeSize(by: -1)
         case .fullScreen: onToggleFullScreen?()
         case .settings: services.openSettings()
         case .shortcuts: toggle(.shortcuts)
@@ -55,6 +58,7 @@ extension DiffSession {
         menu = GoToMenu()
         (isMergeMenuOpen, isConfirmingMerge) = (false, false)
         if self.overlay == .pullRequest { Task { await loadDetails() } }
+        if self.overlay == .review { reviewHead = details?.headCommit ?? "" }
         if self.overlay == .reviewers {
             leadingReviewers = Set(pickedReviewers.map(\.id))
             Task { await loadReviewers() }

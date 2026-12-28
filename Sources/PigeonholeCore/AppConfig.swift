@@ -83,6 +83,8 @@ public enum AppConfig {
         public static let scopeMenuWidth: CGFloat = 400
         public static let scopeButtonHeight: CGFloat = 32
         public static let codeSize: CGFloat = 13.5
+        /// How far ⌘- and ⌘+ go.
+        public static let codeSizes: ClosedRange<CGFloat> = 9.5...27.5
         public static let codeLineHeight: CGFloat = 22
         public static let gutterWidth: CGFloat = 72
         public static let foldHeight: CGFloat = 30
@@ -104,6 +106,7 @@ public enum AppConfig {
         public static let proseWidth: CGFloat = 640
         public static let imageHeight: CGFloat = 460
         public static let maxImageBytes = 25_000_000
+        public static let reviewWidth: CGFloat = 600
         public static let reviewersWidth: CGFloat = 330
         public static let reviewersListHeight: CGFloat = 320
         public static let menuWidth: CGFloat = 500

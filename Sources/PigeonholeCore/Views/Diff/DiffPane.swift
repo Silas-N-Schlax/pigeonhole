@@ -33,6 +33,7 @@ struct DiffPane: View {
         content.fresh = pane.fresh
         content.freshAt = pane.freshAt
         content.wraps = session.settings.wraps
+        content.codeSize = session.settings.codeSize
         if session.isUncommitted {
             content.side = session.file?.side
         } else {

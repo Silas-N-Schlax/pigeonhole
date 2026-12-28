@@ -88,6 +88,12 @@ extension Queries {
     mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { clientMutationId } }
     """
 
+    static let review = """
+    mutation($id: ID!, $event: PullRequestReviewEvent!, $body: String!, $commit: GitObjectID!) {
+      addPullRequestReview(input: {pullRequestId: $id, event: $event, body: $body, commitOID: $commit}) { clientMutationId }
+    }
+    """
+
     /// The head commit goes along, so a push you haven't seen yet stops the
     /// merge instead of slipping in with it.
     static let merge = """
@@ -162,6 +168,10 @@ extension GitHubAPI {
     }
 
     public func markReady(_ pullRequest: String) async throws { try await change(Queries.markReady, ["id": pullRequest]) }
+
+    public func review(_ pullRequest: String, verdict: ReviewVerdict, body: String, commit: String) async throws {
+        try await change(Queries.review, ["id": pullRequest, "event": verdict.rawValue, "body": body, "commit": commit])
+    }
 
     /// Unlike a read, half an answer here means it didn't happen.
     private func change(_ query: String, _ variables: [String: Any]) async throws {

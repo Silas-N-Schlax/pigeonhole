@@ -9,8 +9,8 @@ public enum DiffCommandGroup: String, CaseIterable, Sendable {
 public enum DiffCommand: String, CaseIterable, Sendable {
     case nextFile, previousFile, nextChange, previousChange
     case stageFile, stageChange, stageAll, discardFile, undoChange, openInEditor, undoLast
-    case message, commit, amend, reset, sync, push, pull, stashes, pullRequest, reviewers
-    case goTo, scopes, changes, history, olderCommit, newerCommit, wholeFile, sideBySide, wrap, fullScreen, settings, shortcuts
+    case message, commit, amend, reset, sync, push, pull, stashes, pullRequest, review, reviewers
+    case goTo, scopes, changes, history, olderCommit, newerCommit, wholeFile, sideBySide, wrap, largerCode, smallerCode, fullScreen, settings, shortcuts
 
     public var title: String { details.title }
     public var group: DiffCommandGroup { details.group }
@@ -38,7 +38,8 @@ public enum DiffCommand: String, CaseIterable, Sendable {
         case .pull: ("Pull", "⌘D", .git)
         case .stashes: ("Stashes", "⌥⌘S", .git)
         case .pullRequest: ("Comments and merge", "⌘I", .git)
-        case .reviewers: ("Add reviewers", "⌘R", .git)
+        case .review: ("Review this PR", "⌘R", .git)
+        case .reviewers: ("Add reviewers", "⇧⌘R", .git)
         case .goTo: ("Go to…", "⌘K", .view)
         case .scopes: ("Choose what to look at", "3", .view)
         case .changes: ("Current changes", "1", .view)
@@ -48,6 +49,8 @@ public enum DiffCommand: String, CaseIterable, Sendable {
         case .wholeFile: ("Whole file or only changes", "E", .view)
         case .sideBySide: ("Side by side", "V", .view)
         case .wrap: ("Wrap long lines", "W", .view)
+        case .largerCode: ("Larger code", "⌘+", .view)
+        case .smallerCode: ("Smaller code", "⌘-", .view)
         case .fullScreen: ("Full screen", "F", .view)
         case .settings: ("Settings", ",", .view)
         case .shortcuts: ("All shortcuts", "?", .view)
@@ -70,6 +73,12 @@ public struct ShortcutMap: Equatable, Sendable {
 
     public func command(for key: KeyCombo) -> DiffCommand? {
         DiffCommand.allCases.first { self.key(for: $0) == key }
+    }
+
+    /// What a press does. ⌘= is ⌘+ without the shift, so it counts as that
+    /// until you give it a job of its own.
+    public func command(pressing key: KeyCombo) -> DiffCommand? {
+        command(for: key) ?? (key == KeyCombo("⌘=") ? command(for: KeyCombo("⌘+")) : nil)
     }
 
     /// Taking a key that's in use swaps the two, so nothing ends up without

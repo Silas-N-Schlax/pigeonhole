@@ -68,7 +68,11 @@ final class CodeScrollView: NSScrollView {
     func show(_ content: CodeContent, style: CodeStyle, reveal: DiffPaneModel.Reveal?) {
         let isNew = content.key != shownKey
         if isNew, !shownKey.isEmpty { places[shownKey] = contentView.bounds.origin }
+        let isResized = !isNew && style.lineHeight != canvas.style.lineHeight
+        let spot = isResized ? canvas.spot(at: contentView.bounds.minY) : nil
         canvas.show(content, style: style)
+        // The line you were reading stays at the top.
+        if let spot, let height = canvas.height(of: spot) { move(to: CGPoint(x: contentView.bounds.minX, y: height), animated: false) }
         if isNew {
             shownKey = content.key
             move(to: places[content.key] ?? .zero, animated: false)
@@ -120,11 +124,11 @@ struct CodeView: NSViewRepresentable {
     var actions = CodeActions()
 
     func makeNSView(context: Context) -> CodeScrollView {
-        CodeScrollView(style: CodeStyle(theme: theme, typography: type))
+        CodeScrollView(style: CodeStyle(theme: theme, typography: type, codeSize: content.codeSize))
     }
 
     func updateNSView(_ view: CodeScrollView, context: Context) {
         view.canvas.actions = actions
-        view.show(content, style: CodeStyle(theme: theme, typography: type), reveal: reveal)
+        view.show(content, style: CodeStyle(theme: theme, typography: type, codeSize: content.codeSize), reveal: reveal)
     }
 }

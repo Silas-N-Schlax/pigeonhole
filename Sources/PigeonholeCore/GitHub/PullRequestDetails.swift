@@ -102,6 +102,26 @@ public struct ReviewerChoice: Codable, Hashable, Identifiable, Sendable {
     var person: Person { Person(login: name, avatar: avatar) }
 }
 
+public enum ReviewVerdict: String, Sendable {
+    case comment = "COMMENT", requestChanges = "REQUEST_CHANGES", approve = "APPROVE"
+
+    var title: String {
+        switch self {
+        case .comment: "Comment"
+        case .requestChanges: "Request changes"
+        case .approve: "Approve"
+        }
+    }
+
+    var done: String {
+        switch self {
+        case .comment: "Review sent"
+        case .requestChanges: "Asked for changes"
+        case .approve: "Approved"
+        }
+    }
+}
+
 public struct Reviewer: Hashable, Sendable {
     public enum Verdict: Sendable { case approved, changesRequested, waiting }
 

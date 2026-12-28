@@ -115,7 +115,12 @@ extension DiffSession {
     func handle(_ key: KeyCombo?, isEscape: Bool = false, isTyping: Bool = false) -> Bool {
         if isEscape { return escape() }
         guard let key else { return false }
-        let command = settings.shortcuts.command(for: key)
+        let command = settings.shortcuts.command(pressing: key)
+        // Nothing open gets in the way of these: stashes show code too.
+        if let command, [.largerCode, .smallerCode].contains(command), key.isStrong || !isTyping {
+            perform(command)
+            return true
+        }
         if [.scope, .goTo, .shortcuts].contains(overlay) {
             switch key.text {
             case "↓": moveMenu(by: 1)
@@ -147,7 +152,7 @@ extension DiffSession {
             return true
         }
         // Italic in a reply, and the way out everywhere else.
-        if isTyping, overlay == .pullRequest, ["⌘I", "⌘B", "⌘E", "⌘↩"].contains(key.text) { return false }
+        if isTyping, overlay == .pullRequest || overlay == .review, ["⌘I", "⌘B", "⌘E", "⌘↩"].contains(key.text) { return false }
         if overlay == .pullRequest, !isTyping, let command, [.olderCommit, .newerCommit].contains(command) {
             stepStack(up: command == .newerCommit)
             return true
@@ -194,5 +199,5 @@ extension DiffSession {
 }
 
 private extension DiffCommand {
-    var opensOverlay: Bool { [.scopes, .goTo, .shortcuts, .stashes, .pullRequest, .reviewers].contains(self) }
+    var opensOverlay: Bool { [.scopes, .goTo, .shortcuts, .stashes, .pullRequest, .review, .reviewers].contains(self) }
 }

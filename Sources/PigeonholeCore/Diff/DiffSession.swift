@@ -30,7 +30,7 @@ struct DiffServices {
     var drafts = DraftStore()
 }
 
-public enum DiffOverlay: Equatable { case scope, goTo, stashes, pullRequest, reviewers, shortcuts }
+public enum DiffOverlay: Equatable { case scope, goTo, stashes, pullRequest, review, reviewers, shortcuts }
 
 /// What a window is looking at. The page is the same for all of them.
 public enum DiffScope: Hashable, Sendable {
@@ -117,6 +117,10 @@ public final class DiffSession: Identifiable {
     /// The commits you were looking at when you said to merge.
     @ObservationIgnored var stackHeads: [String] = []
     @ObservationIgnored private var stackTask: Task<Void, Never>?
+
+    /// The commit you were looking at when you started a review, so a push
+    /// that lands while you write isn't part of what you approve.
+    @ObservationIgnored var reviewHead = ""
 
     // MARK: Reviewers
 
@@ -323,7 +327,7 @@ public final class DiffSession: Identifiable {
         (details, stack) = (nil, nil)
         mergeCheck?.cancel()
         stackTask?.cancel()
-        if overlay == .pullRequest { overlay = nil }
+        if overlay == .pullRequest || overlay == .review { overlay = nil }
         (isConfirmingMerge, isMergeMenuOpen) = (false, false)
     }
 

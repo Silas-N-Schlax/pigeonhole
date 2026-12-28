@@ -247,6 +247,7 @@ struct SampleProject {
 struct SampleReview: GitHubClient {
     var isReady = false
     var isDraft = false
+    var author = "you"
     var stack: PullRequestStack?
 
     func fetchStack(owner: String, repo: String, number: Int) async throws -> PullRequestStack? { stack }
@@ -276,7 +277,7 @@ struct SampleReview: GitHubClient {
         ]
         return PullRequestDetails(
             id: "pr", number: number, title: "Event menus", body: SampleStack.body,
-            url: URL(string: "https://github.com/northwind/web/pull/138")!, isDraft: isDraft, createdAt: hours(72), author: you, base: stack == nil ? "main" : "item-prices", head: "event-menus", headCommit: "a",
+            url: URL(string: "https://github.com/northwind/web/pull/138")!, isDraft: isDraft, createdAt: hours(72), author: Person(login: author), base: stack == nil ? "main" : "item-prices", head: "event-menus", headCommit: "a",
             mergeState: isReady ? "CLEAN" : "BLOCKED", reviewDecision: isReady ? .approved : .changesRequested,
             reviewers: isDraft ? [] : isReady ? [Reviewer(person: priya, verdict: .approved), Reviewer(person: marcus, verdict: .approved)]
                 : [Reviewer(person: priya, verdict: .changesRequested), Reviewer(person: marcus, verdict: .waiting)],

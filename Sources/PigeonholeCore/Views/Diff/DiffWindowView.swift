@@ -50,6 +50,7 @@ public struct DiffWindowView: View {
         case .goTo, .shortcuts: GoToView(session: session)
         case .stashes: StashSheet(session: session)
         case .pullRequest: PullRequestSheet(session: session)
+        case .review: ReviewSheet(session: session)
         case .scope, .reviewers, nil: EmptyView()
         }
     }
@@ -115,6 +116,12 @@ struct DiffHeader: View {
                         if !session.sync.incoming.isEmpty { count("arrow.down", session.sync.incoming.count) }
                         if !session.sync.outgoing.isEmpty { count("arrow.up", session.sync.outgoing.count) }
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(theme.faint)
+                    }
+                }
+                if session.canReview {
+                    QuietButton(help: "Review this PR (\(session.settings.key(for: .review)))", isOn: session.overlay == .review, action: { session.perform(.review) }) {
+                        Image(systemName: "checkmark.bubble").font(.system(size: 12, weight: .medium))
+                        Text("Review")
                     }
                 }
                 if session.canAskReviewers {

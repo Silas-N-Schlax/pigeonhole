@@ -38,6 +38,9 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
         try note("ask \(reviewers.map(\.id).joined(separator: ",")) on \(pullRequest)")
     }
     func markReady(_ pullRequest: String) async throws { try note("ready \(pullRequest)") }
+    func review(_ pullRequest: String, verdict: ReviewVerdict, body: String, commit: String) async throws {
+        try note("\(verdict.rawValue) \(pullRequest) at \(commit): \(body)")
+    }
     func fetchStack(owner: String, repo: String, number: Int) async throws -> PullRequestStack? { stack }
     func makeStack(owner: String, repo: String, of numbers: [Int]) async throws { try note("stack \(numbers)") }
     func add(_ numbers: [Int], toStack stack: Int, owner: String, repo: String) async throws { try note("add \(numbers) to \(stack)") }
@@ -71,11 +74,11 @@ private func details(
     state: PullRequestDetails.State = .open, draft: Bool = false, mergeable: PullRequestDetails.Mergeable = .yes,
     mergeState: String = "CLEAN", decision: ReviewDecision? = nil, checks: CheckState = .passing,
     reviewers: [Reviewer] = [], methods: [MergeMethod] = MergeMethod.allCases, canMerge: Bool = true,
-    number: Int = 7, headCommit: String = "abc", threads: [CommentThread] = []
+    number: Int = 7, headCommit: String = "abc", threads: [CommentThread] = [], author: String = "sam"
 ) -> PullRequestDetails {
     PullRequestDetails(
         id: "PR\(number)", number: number, title: "Event menus", body: "", url: URL(string: "https://github.com/acme/web/pull/7")!,
-        state: state, isDraft: draft, createdAt: base, author: Person(login: "sam"), base: "main", head: "menus", headCommit: headCommit,
+        state: state, isDraft: draft, createdAt: base, author: Person(login: author), base: "main", head: "menus", headCommit: headCommit,
         mergeable: mergeable, mergeState: mergeState, reviewDecision: decision, checks: checks, reviewers: reviewers, threads: threads,
         commits: [Commit(id: "abc", shortID: "abc", subject: "Add menus", author: "sam", email: "", date: base, isPushed: true, isOwn: true)],
         methods: methods, canMerge: canMerge
@@ -805,7 +808,7 @@ func sessionChecks() async {
         expect(window.canAskReviewers && window.canMarkReady, "a draft shows both")
         expect(window.pickedReviewers.isEmpty && window.reviewersToAsk.isEmpty, "nobody by default")
         window.askReviewers()
-        _ = window.handle(KeyCombo("⌘R"))
+        _ = window.handle(KeyCombo("⇧⌘R"))
         await window.loadReviewers()
         expect(github.sent.isEmpty && window.overlay == .reviewers, "opening it asks nobody")
         expect(window.reviewerRows.map(\.name) == ["Team", "luke", "dana"], "teams first, never the author: \(window.reviewerRows.map(\.name))")
@@ -845,6 +848,145 @@ func sessionChecks() async {
         let defaults = UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!
         DiffSettings(defaults).toggle(ReviewerChoice(id: "U2", name: "luke"), in: "sam/switchboard")
         expect(DiffSettings(defaults).reviewers["sam/switchboard"]?.map(\.name) == ["luke"], "kept between launches")
+    }
+
+    @MainActor func reviewing(_ github: DiffGitHub, author: String = "dana") async -> DiffSession {
+        github.details = details(author: author)
+        let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub), github: github, pr: pullRequest(author: author))
+        await window.loadDetails()
+        return window
+    }
+
+    await check("⌘R opens the review and closes it, keeping what you wrote") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        expect(window.handle(KeyCombo("⌘R")) && window.overlay == .review, "opens")
+        window.reviewText = "Nice"
+        expect(window.handle(KeyCombo("⌘R"), isTyping: true) && window.overlay == nil, "closes")
+        expect(window.reviewText == "Nice" && github.sent.isEmpty, "kept, and not sent")
+    }
+
+    await check("approving needs no words, and a double press sends one") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        window.perform(.review)
+        window.submitReview(.approve)
+        window.submitReview(.approve)
+        try await Task.sleep(for: .milliseconds(100))
+        expect(github.sent == ["APPROVE PR7 at abc: "] && window.overlay == nil, "\(github.sent)")
+    }
+
+    await check("asking for changes or commenting needs words") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        window.perform(.review)
+        window.reviewText = " \n"
+        expect(!window.canSubmitReview(.requestChanges) && !window.canSubmitReview(.comment), "blank")
+        window.submitReview(.requestChanges)
+        window.reviewText = "Add a test"
+        window.submitReview(.requestChanges)
+        try await Task.sleep(for: .milliseconds(100))
+        expect(github.sent == ["REQUEST_CHANGES PR7 at abc: Add a test"] && window.reviewText.isEmpty, "\(github.sent)")
+    }
+
+    await check("your own PR only takes a comment") {
+        let github = DiffGitHub()
+        let window = await reviewing(github, author: "sam")
+        window.perform(.review)
+        window.reviewText = "Note to self"
+        expect(!window.canSubmitReview(.approve) && !window.canSubmitReview(.requestChanges), "GitHub refuses these")
+        window.submitReview(.approve)
+        window.submitReview(.comment)
+        try await Task.sleep(for: .milliseconds(100))
+        expect(github.sent == ["COMMENT PR7 at abc: Note to self"], "\(github.sent)")
+    }
+
+    await check("a review GitHub refuses stays open with its words") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        window.perform(.review)
+        window.reviewText = "Looks good"
+        github.refuses = true
+        window.submitReview(.approve)
+        try await Task.sleep(for: .milliseconds(100))
+        expect(window.overlay == .review && window.reviewText == "Looks good" && window.toast?.isError == true, "kept")
+    }
+
+    await check("a review is of the commit you opened it on") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        window.perform(.review)
+        github.details = details(headCommit: "def", author: "dana")
+        await window.loadDetails()
+        window.submitReview(.approve)
+        try await Task.sleep(for: .milliseconds(100))
+        expect(github.sent == ["APPROVE PR7 at abc: "], "\(github.sent)")
+    }
+
+    await check("a merged PR can't be reviewed") {
+        let github = DiffGitHub()
+        let window = await reviewing(github)
+        github.details = details(state: .merged, author: "dana")
+        await window.loadDetails()
+        window.perform(.review)
+        expect(!window.canReview && window.overlay == nil, "closed")
+    }
+
+    await check("⌘+ and ⌘- change the code size, with or without shift, even while typing") {
+        let window = await reviewing(DiffGitHub())
+        let start = window.settings.codeSize
+        expect(window.handle(KeyCombo("⌘+")) && window.settings.codeSize == start + 1, "bigger")
+        expect(window.handle(KeyCombo("⌘="), isTyping: true) && window.settings.codeSize == start + 2, "no shift needed")
+        expect(window.handle(KeyCombo("⌘-")) && window.settings.codeSize == start + 1, "smaller")
+    }
+
+    await check("⌘= does what you gave it, once you have") {
+        let window = await reviewing(DiffGitHub())
+        let start = window.settings.codeSize
+        window.settings.setShortcut(KeyCombo("⌘="), for: .goTo)
+        expect(window.handle(KeyCombo("⌘=")) && window.overlay == .goTo && window.settings.codeSize == start, "yours wins")
+    }
+
+    check("code size stops at both ends and is kept between launches") {
+        let defaults = UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!
+        let settings = DiffSettings(defaults)
+        for _ in 0..<50 { settings.changeCodeSize(by: 1) }
+        expect(settings.codeSize == AppConfig.Diff.codeSizes.upperBound, "\(settings.codeSize)")
+        expect(DiffSettings(defaults).codeSize == settings.codeSize, "kept")
+        for _ in 0..<50 { settings.changeCodeSize(by: -1) }
+        expect(settings.codeSize == AppConfig.Diff.codeSizes.lowerBound, "\(settings.codeSize)")
+    }
+
+    check("code size changes the code and its rows, and nothing around it") {
+        let (small, big) = (CodeStyle(theme: .walnut, typography: Typography(preset: .all[0], size: .regular), families: [], codeSize: 13.5), CodeStyle(theme: .walnut, typography: Typography(preset: .all[0], size: .regular), families: [], codeSize: 20))
+        expect(big.font.pointSize > small.font.pointSize && big.lineHeight > small.lineHeight, "code")
+        expect(big.numberFont == small.numberFont && big.labelFont == small.labelFont, "the rest")
+    }
+
+    @MainActor func codeView() -> (view: CodeScrollView, resize: (CGFloat) -> Void) {
+        let body = (1...200).map { " line \($0)" }.joined(separator: "\n")
+        let files = DiffParser.parse(Data("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,201 +1,201 @@\n\(body)\n-a\n+b\n".utf8))
+        var content = CodeContent()
+        (content.key, content.files, content.rows) = ("x", files, DiffLayout().rows(for: files))
+        func style(_ size: CGFloat) -> CodeStyle { CodeStyle(theme: .walnut, typography: Typography(preset: .standard, size: .regular), families: [], codeSize: size) }
+        let view = CodeScrollView(style: style(13.5))
+        view.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        view.layoutSubtreeIfNeeded()
+        view.show(content, style: style(13.5), reveal: nil)
+        return (view, { view.show(content, style: style($0), reveal: nil) })
+    }
+
+    check("changing the code size keeps the line you were reading at the top") {
+        let (view, resize) = codeView()
+        view.contentView.scroll(to: CGPoint(x: 0, y: 22 * 50))
+        resize(20.5)
+        expect(view.canvas.spot(at: view.contentView.bounds.minY + 1)?.row == 50, "\(view.contentView.bounds.minY)")
+    }
+
+    check("changing the code size at the top of a file stays at the top") {
+        let (view, resize) = codeView()
+        resize(20.5)
+        expect(view.contentView.bounds.minY == 0, "\(view.contentView.bounds.minY)")
     }
 
     await check("comments: a failed diff says so, and pins follow their line") {

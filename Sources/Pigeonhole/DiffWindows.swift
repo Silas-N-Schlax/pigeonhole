@@ -11,11 +11,14 @@ final class DiffWindows: NSObject, NSWindowDelegate {
     private var lastTarget: DiffTarget?
     private var monitor: Any?
 
-    init(_ state: AppState) {
+    init(_ state: AppState, isBoardShowing: @escaping @MainActor () -> Bool) {
         self.state = state
         super.init()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let handled = MainActor.assumeIsolated { (event.window as? DiffWindow)?.session.handle(event) ?? false }
+            let handled = MainActor.assumeIsolated {
+                guard let window = event.window as? DiffWindow, !isBoardShowing() else { return false }
+                return window.session.handle(event)
+            }
             return handled ? nil : event
         }
     }

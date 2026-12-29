@@ -74,6 +74,28 @@ func pr(
     )
 }
 
+// MARK: - Which window gets a key
+
+check("the board takes a key sent to a diff window while it's showing") {
+    expect(KeySource.diff.goesToBoard(isShowing: true), "the diff kept it")
+}
+
+check("the board takes a key sent to no window while it's showing") {
+    expect(KeySource.nowhere.goesToBoard(isShowing: true), "it was lost")
+}
+
+check("the board takes its own keys") {
+    expect(KeySource.board.goesToBoard(isShowing: true), "it was lost")
+}
+
+check("a diff window keeps its keys while the board is hidden") {
+    expect(!KeySource.diff.goesToBoard(isShowing: false), "the board took it")
+}
+
+check("another window, like Settings, always keeps its keys") {
+    expect(!KeySource.other.goesToBoard(isShowing: true), "the board took it")
+}
+
 // MARK: - Status
 
 check("drafts are in progress whatever else is going on") {

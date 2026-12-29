@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.buildMainMenu()
         state = AppState()
-        diffs = DiffWindows(state)
+        diffs = DiffWindows(state) { [weak self] in self?.board?.isVisible ?? false }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.onOpenSettings = { [weak self] in self?.showSettings() }
 
         watchBoardKeys()
+        watchClicksAway()
         followState()
         state.start()
     }
@@ -143,31 +144,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// palette is open, in which case it closes the palette.
     private func watchBoardKeys() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let command = BoardCommand(event: event)
-            let paletteKey = PaletteKey(event: event)
-            let filterKey = FilterKey(event: event)
-            let isBoard = event.window.map(ObjectIdentifier.init)
-            let handled = MainActor.assumeIsolated {
-                guard let self, isBoard == ObjectIdentifier(self.board) else { return false }
-                if self.state.palette != nil {
-                    guard let paletteKey else { return false }
-                    self.state.handle(paletteKey)
-                    return true
-                }
-                if self.state.filterIndex != nil, let filterKey {
-                    self.state.handle(filterKey)
-                    return true
-                }
-                guard let command else { return false }
-                self.state.perform(command)
-                return true
-            }
+            let handled = MainActor.assumeIsolated { self?.boardTakes(event) ?? false }
             return handled ? nil : event
         }
     }
 
+    private func boardTakes(_ event: NSEvent) -> Bool {
+        guard keySource(of: event).goesToBoard(isShowing: board.isVisible) else { return false }
+        let strayed = event.window !== board
+        if strayed { board.makeKey() }
+        if perform(event) { return true }
+        // Escape and typing are the board's own views' to deal with, and
+        // ⌘ keys the menu's.
+        guard strayed, !event.modifierFlags.contains(.command) else { return false }
+        board.sendEvent(event)
+        return true
+    }
+
+    private func keySource(of event: NSEvent) -> KeySource {
+        guard let window = event.window else { return .nowhere }
+        if window === board { return .board }
+        return window is DiffWindow ? .diff : .other
+    }
+
+    private func perform(_ event: NSEvent) -> Bool {
+        if state.palette != nil {
+            guard let key = PaletteKey(event: event) else { return false }
+            state.handle(key)
+            return true
+        }
+        if state.filterIndex != nil, let key = FilterKey(event: event) {
+            state.handle(key)
+            return true
+        }
+        guard let command = BoardCommand(event: event) else { return false }
+        state.perform(command)
+        return true
+    }
+
     func windowDidResignKey(_ notification: Notification) {
-        guard notification.object as? NSWindow === board, board.isVisible else { return }
+        guard notification.object as? NSWindow === board else { return }
+        clickedAway()
+    }
+
+    /// Losing key isn't enough to go by: a board that never got the
+    /// keyboard has none to lose. Diff windows stay where they are.
+    private func watchClicksAway() {
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
+            MainActor.assumeIsolated { self?.clickedAway() }
+        }
+        NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+            MainActor.assumeIsolated {
+                if event.window is DiffWindow { self?.clickedAway() }
+            }
+            return event
+        }
+    }
+
+    private func clickedAway() {
+        guard board.isVisible else { return }
         lastHiddenAt = Date()
         hideBoard()
     }

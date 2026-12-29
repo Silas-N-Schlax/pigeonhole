@@ -5,6 +5,9 @@ letters into. Pigeonhole does the same with your GitHub pull requests, from
 the menu bar, and opens each one as a diff you can stage, commit, push and
 merge from.
 
+It's free, runs on macOS 14 or later, and uses the GitHub CLI's login, so
+there's no token to set up. [Install it](#install).
+
 ![The board, sorting PRs into In progress, In review and Needs action](docs/screenshots/board-mailroom.png)
 
 ## What it does
@@ -196,3 +199,8 @@ The app's icon is drawn in `Mark.swift`. After changing it, save it again:
 swift run PigeonholeSnapshots dist icon
 iconutil -c icns dist/AppIcon.iconset -o Resources/AppIcon.icns
 ```
+
+## License
+
+[MIT](LICENSE), for the code in this repo. JetBrains Mono comes with its own
+license, in `Resources/Fonts/JetBrainsMono/OFL.txt`.

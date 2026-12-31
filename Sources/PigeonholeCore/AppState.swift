@@ -13,6 +13,7 @@ public enum BoardTab: String {
 @Observable
 public final class AppState {
     public private(set) var board: Board?
+    private var organizations: [String] = []
     /// Every branch of yours the last scan found, before any filtering.
     public private(set) var branches: [Branch] = []
     /// Every folder on this Mac with a branch checked out in it.
@@ -101,6 +102,9 @@ public final class AppState {
     private let scanBranches: @Sendable ([URL]) async -> [Branch]
     private let scanCheckouts: @Sendable ([URL]) async -> [Checkout]
     private var client: GitHubClient?
+    /// Branches whose PRs the board's query no longer reaches. Kept, since a
+    /// branch that had a PR always will have.
+    private var pastHeads: Set<String> = []
     private let defaults: UserDefaults
     private let tagStore: TagStore
     private var ticker: Task<Void, Never>?
@@ -217,9 +221,12 @@ public final class AppState {
         async let found = scanCheckouts(folderURLs)
         checkouts = await found
         do {
-            let fetched = try await currentClient().fetchBoard()
+            let client = try await currentClient()
+            async let joined = try? client.fetchOrganizations()
+            let fetched = try await client.fetchBoard()
+            organizations = await joined ?? organizations
             board = fetched
-            branches = await scanned
+            await show(await scanned)
             lastUpdated = .now
             now = .now
             errorMessage = nil
@@ -230,8 +237,21 @@ public final class AppState {
 
     public func rescanBranches() async {
         async let found = scanCheckouts(folderURLs)
-        branches = await scanBranches(folderURLs)
+        await show(await scanBranches(folderURLs))
         checkouts = await found
+    }
+
+    /// Looks for old PRs before the branches go up, so a card for one that
+    /// had its PR never flashes by. If that fails the cards still show.
+    private func show(_ scanned: [Branch]) async {
+        if let board {
+            let known = board.heads.union(pastHeads)
+            let unknown = scanned.filter { !$0.isDefault && !known.contains($0.key) }
+            if !unknown.isEmpty, let past = try? await currentClient().fetchPastHeads(of: unknown, viewer: board.viewer) {
+                pastHeads.formUnion(past)
+            }
+        }
+        branches = scanned
     }
 
     /// Counts uncommitted files again, once a diff window has changed some.
@@ -314,7 +334,7 @@ public final class AppState {
 
     /// Waits for the board, since until then every branch looks PR-less.
     private var branchesWithoutPRs: [Branch] {
-        guard let heads = board?.heads else { return [] }
+        guard let heads = board?.heads.union(pastHeads) else { return [] }
         let open = Set(mine.map(\.head))
         return (branches + editedDefaultBranches).filter {
             // An old PR from main says nothing about what's on it now.
@@ -481,10 +501,10 @@ public final class AppState {
         tags.filter { $0.holds(item.fullRepo) }
     }
 
-    /// Every owner that isn't you, from either tab, so the menu doesn't
-    /// reshuffle when you switch tabs.
+    /// Your organizations, plus every other owner with a card on either tab,
+    /// so the menu doesn't reshuffle as cards come and go.
     public var otherOwners: [String] {
-        let owners = Set((mine + reviews).map(\.owner) + branchesWithoutPRs.map(\.owner))
+        let owners = Set((mine + reviews).map(\.owner) + branchesWithoutPRs.map(\.owner) + organizations)
         return owners.filter { $0.caseInsensitiveCompare(viewer) != .orderedSame }
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }

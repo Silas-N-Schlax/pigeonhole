@@ -9,6 +9,8 @@ extension Queries {
         pullRequest(number: $number) {
           id number title body bodyHTML additions deletions url state isDraft createdAt headRefOid baseRefName headRefName
           mergeable mergeStateStatus reviewDecision viewerCanUpdate
+          headRepository { id viewerPermission defaultBranchRef { name } }
+          headRef { target { oid } refUpdateRule { allowsDeletions } }
           author { ...who }
           reviewRequests(first: 20) { nodes { requestedReviewer { 
             ... on User { ...who } ... on Bot { ...who } ... on Mannequin { ...who }
@@ -188,7 +190,7 @@ extension GitHubAPI {
     }
 
     /// Unlike a read, half an answer here means it didn't happen.
-    private func change(_ query: String, _ variables: [String: Any]) async throws {
+    func change(_ query: String, _ variables: [String: Any]) async throws {
         let data = try await send(query, variables: variables)
         if let message = Self.refusal(in: data) { throw GitHubError.graphQL(message) }
     }
@@ -349,6 +351,8 @@ struct DetailsData: Decodable {
         let mergeStateStatus: String
         let reviewDecision: String?
         let viewerCanUpdate: Bool?
+        let headRepository: HeadBranch.Repository?
+        let headRef: HeadBranch.Ref?
         let author: Who?
         let reviewRequests: Nodes<Request>
         let latestOpinionatedReviews: Nodes<Review>
@@ -416,6 +420,7 @@ struct DetailsData: Decodable {
             canAskReviewers: ["ADMIN", "MAINTAIN", "WRITE", "TRIAGE"].contains(repository.viewerPermission ?? ""),
             additions: node.additions ?? 0, deletions: node.deletions ?? 0
         )
+        details.headBranch = node.headRepository.map { HeadBranch($0, name: node.headRefName, commit: node.headRefOid, ref: node.headRef) }
         details.images = ImageLinks(node.body, html: node.bodyHTML ?? "")
         details.reviews = node.reviews.items.filter { $0.state != "PENDING" }.map {
             PullRequestReview(id: $0.id, author: $0.author?.person ?? .ghost, date: $0.createdAt, verdict: $0.state.flatMap(PullRequestReview.Verdict.init(rawValue:)) ?? .commented)

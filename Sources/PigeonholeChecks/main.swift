@@ -694,6 +694,99 @@ await check("excluded branches leave the board, but a PR on one stays") {
     }
 }
 
+/// Answers for branches whose PRs are too old for the board's own query.
+final class FakeHistory: GitHubClient, @unchecked Sendable {
+    var past: Set<String> = []
+    var fails = false
+    var asked: [[String]] = []
+
+    func fetchBoard() async throws -> Board { Board(viewer: "me", mine: [], reviews: [], closedHeads: ["me/a:recent"]) }
+    func fetchRepos() async throws -> RepoCatalog { .empty }
+    func fetchPastHeads(of branches: [Branch], viewer: String) async throws -> Set<String> {
+        asked.append(branches.map(\.name))
+        if fails { throw GitHubError.http(502) }
+        return past
+    }
+}
+
+@MainActor
+func historyState(_ fake: FakeHistory, _ scanned: [Branch]) -> AppState {
+    let state = AppState(
+        connect: { fake }, defaults: UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!,
+        tagStore: TagStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("pigeonhole-checks-\(UUID().uuidString)")),
+        scanBranches: { _ in scanned }
+    )
+    state.activityWindow = .all
+    return state
+}
+
+await check("a branch whose PR is too old for the board's query stays off it") {
+    let fake = FakeHistory()
+    fake.past = ["me/a:ancient"]
+    let state = await historyState(fake, [branch("ancient", pushed: true), branch("fresh"), branch("recent")])
+    await state.refresh()
+    await MainActor.run { expect(state.visible(in: .inProgress).map(\.title) == ["fresh"], "ancient hidden") }
+}
+
+await check("only branches that might need a PR are asked about, and a yes is kept") {
+    let fake = FakeHistory()
+    fake.past = ["me/a:ancient"]
+    let state = await historyState(fake, [branch("ancient"), branch("fresh"), branch("recent")])
+    await state.refresh()
+    await state.refresh()
+    expect(fake.asked == [["ancient", "fresh"], ["fresh"]], "\(fake.asked)")
+    await MainActor.run { expect(state.visible(in: .inProgress).map(\.title) == ["fresh"], "still hidden") }
+}
+
+await check("nothing is asked when every branch has a PR") {
+    let fake = FakeHistory()
+    let state = await historyState(fake, [branch("recent")])
+    await state.refresh()
+    expect(fake.asked.isEmpty, "\(fake.asked)")
+}
+
+await check("a failed look at old PRs still shows the board") {
+    let fake = FakeHistory()
+    fake.fails = true
+    let state = await historyState(fake, [branch("fresh")])
+    await state.refresh()
+    expect(!fake.asked.isEmpty, "asked")
+    await MainActor.run {
+        expect(state.visible(in: .inProgress).map(\.title) == ["fresh"], "card kept")
+        expect(state.errorMessage == nil, "no error")
+    }
+}
+
+await check("rescanning folders checks new branches for old PRs too") {
+    let fake = FakeHistory()
+    let state = await historyState(fake, [branch("ancient")])
+    await state.refresh()
+    fake.past = ["me/a:ancient"]
+    await state.rescanBranches()
+    await MainActor.run { expect(state.visible(in: .inProgress).isEmpty, "ancient hidden") }
+}
+
+check("old PRs count when they're yours, from the repo or its parent") {
+    let body = """
+    {"data":{
+     "b0":{"pullRequests":{"nodes":[{"headRefName":"mine","author":{"login":"Me"},"repository":{"name":"A","owner":{"login":"Me"}}}]},"parent":null},
+     "b1":{"pullRequests":{"nodes":[{"headRefName":"theirs","author":{"login":"sam"},"repository":{"name":"a","owner":{"login":"me"}}}]},"parent":null},
+     "b2":{"pullRequests":{"nodes":[]},"parent":{"pullRequests":{"nodes":[
+      {"headRefName":"forked","author":{"login":"me"},"isCrossRepository":true,
+       "headRepository":{"name":"a","owner":{"login":"me"}},"repository":{"name":"a","owner":{"login":"org"}}}]}}},
+     "b3":null},
+     "errors":[{"message":"Resource protected by organization SAML enforcement."}]}
+    """
+    let keys = try GraphQL.decode(PastHeadsData.self, from: Data(body.utf8)).keys(by: "me")
+    expect(keys == ["me/a:mine", "me/a:forked", "org/a:forked"], "\(keys.sorted())")
+}
+
+check("the old PR query asks about each branch by variable") {
+    let query = Queries.pastHeads(count: 2)
+    expect(query.contains("$name1: String!") && query.contains("b1: repository(owner: $owner1, name: $repo1)"), query)
+    expect(!query.contains("b2:"), "one per branch")
+}
+
 check("ticket keys come from the front of the title, then the branch") {
     func key(_ title: String, branch: String) -> String? {
         BoardItem.pullRequest(PullRequest(
@@ -711,6 +804,67 @@ check("ticket keys come from the front of the title, then the branch") {
     expect(key("Fix katt-9 menus", branch: "menus") == nil, "lowercase title isn't a key")
     expect(key("Fix menus", branch: "release-1.1.0") == nil, "versions aren't keys")
     expect(key("Fix menus", branch: "KATT-12") == "KATT-12", "whole branch")
+}
+
+/// Its organizations can change, or fail with nil, between refreshes.
+final class FakeMember: GitHubClient, @unchecked Sendable {
+    let board: Board
+    var organizations: [String]?
+
+    init(mine: [PullRequest] = [], organizations: [String]?) {
+        board = Board(viewer: "me", mine: mine, reviews: [])
+        self.organizations = organizations
+    }
+
+    func fetchBoard() async throws -> Board { board }
+    func fetchRepos() async throws -> RepoCatalog { .empty }
+    func fetchOrganizations() async throws -> [String] {
+        guard let organizations else { throw GitHubError.graphQL("needs read:org") }
+        return organizations
+    }
+}
+
+@MainActor func memberState(_ fake: FakeMember) -> AppState {
+    let id = "pigeonhole-checks-\(UUID().uuidString)"
+    let state = AppState(
+        connect: { fake }, defaults: UserDefaults(suiteName: id)!,
+        tagStore: TagStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(id))
+    )
+    state.activityWindow = .all
+    return state
+}
+
+await check("an organization with no cards is still in the owner filter") {
+    let state = memberState(FakeMember(organizations: ["quiet"]))
+    await state.refresh()
+    await MainActor.run { expect(state.filterOptions.contains(.owner(.owner("quiet"))), "\(state.filterOptions)") }
+}
+
+await check("an organization with cards is listed once") {
+    let state = memberState(FakeMember(mine: [pr("one", owner: "org", repo: "x")], organizations: ["org"]))
+    await state.refresh()
+    await MainActor.run { expect(state.otherOwners == ["org"], "\(state.otherOwners)") }
+}
+
+await check("the board still loads when organizations don't") {
+    let state = memberState(FakeMember(mine: [pr("one", owner: "org", repo: "x")], organizations: nil))
+    await state.refresh()
+    await MainActor.run { expect(state.board != nil && state.errorMessage == nil, state.errorMessage ?? "no board") }
+}
+
+await check("organizations stay listed when a later refresh can't get them") {
+    let fake = FakeMember(organizations: ["quiet"])
+    let state = memberState(fake)
+    await state.refresh()
+    fake.organizations = nil
+    await state.refresh()
+    await MainActor.run { expect(state.otherOwners == ["quiet"], "\(state.otherOwners)") }
+}
+
+check("organizations decode, skipping nulls") {
+    let body = #"{"data":{"viewer":{"organizations":{"nodes":[{"login":"northwind"},null]}}}}"#
+    let data = try GraphQL.decode(OrganizationsData.self, from: Data(body.utf8))
+    expect(data.logins == ["northwind"], "\(data.logins)")
 }
 
 await check("hide and undo by key, cycle filters, and the palette runs commands") {

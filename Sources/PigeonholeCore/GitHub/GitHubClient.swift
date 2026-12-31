@@ -6,7 +6,11 @@ import PigeonholeDiff
 /// `GitHubAPI` talks to api.github.com; the checks use a fake.
 public protocol GitHubClient: Sendable {
     func fetchBoard() async throws -> Board
+    /// `Branch.key`s of the ones that ever had a PR by `viewer`, however old.
+    func fetchPastHeads(of branches: [Branch], viewer: String) async throws -> Set<String>
     func fetchRepos() async throws -> RepoCatalog
+    /// Logins of the organizations you belong to.
+    func fetchOrganizations() async throws -> [String]
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff]
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff]
@@ -17,6 +21,9 @@ public protocol GitHubClient: Sendable {
     func comment(on pullRequest: String, body: String) async throws
     func resolve(thread: String) async throws
     func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws
+    /// Refuses when another open PR still needs the branch.
+    func delete(_ branch: HeadBranch) async throws
+    func restore(_ branch: HeadBranch) async throws
 
     /// Everyone who could review in this repo, teams first.
     func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice]
@@ -36,6 +43,8 @@ public protocol GitHubClient: Sendable {
 
 /// So a fake only has to answer what its check asks for.
 public extension GitHubClient {
+    func fetchOrganizations() async throws -> [String] { [] }
+    func fetchPastHeads(of branches: [Branch], viewer: String) async throws -> Set<String> { [] }
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails { throw GitHubError.http(404) }
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] { throw GitHubError.http(404) }
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff] { throw GitHubError.http(404) }
@@ -44,6 +53,8 @@ public extension GitHubClient {
     func comment(on pullRequest: String, body: String) async throws { throw GitHubError.http(404) }
     func resolve(thread: String) async throws { throw GitHubError.http(404) }
     func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws { throw GitHubError.http(404) }
+    func delete(_ branch: HeadBranch) async throws { throw GitHubError.http(404) }
+    func restore(_ branch: HeadBranch) async throws { throw GitHubError.http(404) }
     func fetchReviewers(owner: String, repo: String) async throws -> [ReviewerChoice] { throw GitHubError.http(404) }
     func ask(_ reviewers: [ReviewerChoice], toReview pullRequest: String) async throws { throw GitHubError.http(404) }
     func markReady(_ pullRequest: String) async throws { throw GitHubError.http(404) }
@@ -128,6 +139,27 @@ public struct GitHubAPI: GitHubClient {
             "closed": AppConfig.Search.closed,
         ])
         return data.board
+    }
+
+    public func fetchPastHeads(of branches: [Branch], viewer: String) async throws -> Set<String> {
+        var heads: Set<String> = []
+        for start in stride(from: 0, to: branches.count, by: AppConfig.Search.pastBranchesPerPage) {
+            let page = branches[start...].prefix(AppConfig.Search.pastBranchesPerPage)
+            var variables: [String: Any] = [:]
+            for (index, branch) in page.enumerated() {
+                variables["owner\(index)"] = branch.owner
+                variables["repo\(index)"] = branch.repo
+                variables["name\(index)"] = branch.name
+            }
+            let data: PastHeadsData = try await post(Queries.pastHeads(count: page.count), variables: variables)
+            heads.formUnion(data.keys(by: viewer))
+        }
+        return heads
+    }
+
+    public func fetchOrganizations() async throws -> [String] {
+        let data: OrganizationsData = try await post(Queries.organizations, variables: [:])
+        return data.logins
     }
 
     /// Yours first, then each org's, then repos you've only contributed to.

@@ -61,6 +61,22 @@ private final class DiffGitHub: GitHubClient, @unchecked Sendable {
     func merge(_ pullRequest: PullRequestDetails, method: MergeMethod, title: String?) async throws {
         try note("merge \(method.rawValue) \(title ?? "-") \(pullRequest.headCommit)")
     }
+    func delete(_ branch: HeadBranch) async throws { try note("delete \(branch.name)") }
+    func restore(_ branch: HeadBranch) async throws { try note("restore \(branch.name) at \(branch.commit)") }
+}
+
+private func headBranch(tip: String? = "abc", canChange: Bool = true) -> HeadBranch {
+    HeadBranch(repository: "R", name: "menus", commit: "abc", tip: tip, canChange: canChange)
+}
+
+@MainActor
+private func windowOnBranch(_ branch: HeadBranch, state: PullRequestDetails.State = .merged) async -> (DiffSession, DiffGitHub) {
+    let github = DiffGitHub()
+    github.details = details(state: state)
+    github.details?.headBranch = branch
+    let window = session(DiffTarget(owner: "acme", repo: "web", branch: "menus", source: .gitHub, pullRequest: pullRequest()), github: github)
+    await window.settle()
+    return (window, github)
 }
 
 private func layer(_ number: Int, head: String = "h", draft: Bool = false, state: PullRequestDetails.State = .open, mergeState: String = "CLEAN",
@@ -299,6 +315,74 @@ func sessionChecks() async {
         github.refuses = false
         let merged = await window.merge(title: "Event menus (#7)")
         expect(merged && window.details?.state == .merged && github.sent.last == "merge MERGE Event menus (#7) abc", "\(github.sent)")
+    }
+
+    await check("merging offers to delete the branch") {
+        let (window, _) = await windowOnBranch(headBranch(), state: .open)
+        expect(window.branchAction == nil, "not while it's open")
+        window.startMerge()
+        expect(await window.merge(title: "T") && window.branchAction == .delete, "\(String(describing: window.branchAction))")
+    }
+
+    await check("a PR closed without merging offers it too") {
+        let (window, _) = await windowOnBranch(headBranch(), state: .closed)
+        expect(window.branchAction == .delete, "like GitHub")
+    }
+
+    await check("deleting a branch swaps the button for Restore") {
+        let (window, github) = await windowOnBranch(headBranch())
+        expect(await window.changeBranch() && github.sent == ["delete menus"], "\(github.sent)")
+        expect(window.branchAction == .restore && window.toast?.text == "Deleted menus", "even while GitHub's answer lags")
+    }
+
+    await check("restoring puts the branch back where the PR left it") {
+        let (window, github) = await windowOnBranch(headBranch(tip: nil))
+        expect(window.branchAction == .restore, "gone already, as when a repo deletes them itself")
+        expect(await window.changeBranch() && github.sent == ["restore menus at abc"], "\(github.sent)")
+        expect(window.branchAction == .delete && window.toast?.text == "Restored menus", "and Delete is back")
+    }
+
+    await check("a refused delete says why and keeps the button") {
+        let (window, github) = await windowOnBranch(headBranch())
+        github.refuses = true
+        expect(await !window.changeBranch() && window.branchAction == .delete && window.toast?.text == "No thanks", "\(String(describing: window.toast))")
+    }
+
+    await check("no branch button where you can't push") {
+        let (window, github) = await windowOnBranch(headBranch(canChange: false))
+        let changed = await window.changeBranch()
+        expect(window.branchAction == nil && !changed && github.sent.isEmpty, "nothing to press")
+    }
+
+    await check("no delete button once the branch has newer commits") {
+        let (window, _) = await windowOnBranch(headBranch(tip: "newer"))
+        expect(window.branchAction == nil, "they aren't on main")
+    }
+
+    check("reads a PR's branch from GitHub's answer") {
+        func branch(_ ref: String, permission: String = "WRITE", name: String = "x") throws -> HeadBranch {
+            let json = #"{"id":"R","viewerPermission":"\#(permission)","defaultBranchRef":{"name":"main"}}"#
+            let repository = try JSONDecoder().decode(HeadBranch.Repository.self, from: Data(json.utf8))
+            let ref = try JSONDecoder().decode(HeadBranch.Ref?.self, from: Data(ref.utf8))
+            return HeadBranch(repository, name: name, commit: "h", ref: ref)
+        }
+        let here = #"{"target":{"oid":"h"},"refUpdateRule":null}"#
+        expect(try branch(here).action == .delete, "there")
+        expect(try branch("null").action == .restore, "gone")
+        expect(try branch(here, permission: "READ").action == nil, "read only")
+        expect(try branch(here, name: "main").action == nil, "a fork's own main")
+        expect(try branch(#"{"target":{"oid":"h"},"refUpdateRule":{"allowsDeletions":false}}"#).action == nil, "protected")
+    }
+
+    check("won't delete a branch another open PR needs") {
+        func blocker(tip: String = "abc", from: String = "", onto: String = "") throws -> String? {
+            let json = #"{"ref":{"id":"REF","target":{"oid":"\#(tip)"},"associatedPullRequests":{"nodes":[\#(from)]}},"pullRequests":{"nodes":[\#(onto)]}}"#
+            return try JSONDecoder().decode(BranchUse.self, from: Data(json.utf8)).blocker(for: headBranch())
+        }
+        expect(try blocker() == nil, "nobody does")
+        expect(try blocker(onto: #"{"number":8}"#) == "#8 is still open on top of menus", "deleting would close it")
+        expect(try blocker(from: #"{"number":9}"#) == "#9 is still open from menus", "same branch, new PR")
+        expect(try blocker(tip: "newer") == "menus has newer commits that aren’t in this PR", "pushed since")
     }
 
     check("says whether a PR can merge, and why not") {

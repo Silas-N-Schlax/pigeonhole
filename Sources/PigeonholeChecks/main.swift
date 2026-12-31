@@ -806,6 +806,67 @@ check("ticket keys come from the front of the title, then the branch") {
     expect(key("Fix menus", branch: "KATT-12") == "KATT-12", "whole branch")
 }
 
+/// Its organizations can change, or fail with nil, between refreshes.
+final class FakeMember: GitHubClient, @unchecked Sendable {
+    let board: Board
+    var organizations: [String]?
+
+    init(mine: [PullRequest] = [], organizations: [String]?) {
+        board = Board(viewer: "me", mine: mine, reviews: [])
+        self.organizations = organizations
+    }
+
+    func fetchBoard() async throws -> Board { board }
+    func fetchRepos() async throws -> RepoCatalog { .empty }
+    func fetchOrganizations() async throws -> [String] {
+        guard let organizations else { throw GitHubError.graphQL("needs read:org") }
+        return organizations
+    }
+}
+
+@MainActor func memberState(_ fake: FakeMember) -> AppState {
+    let id = "pigeonhole-checks-\(UUID().uuidString)"
+    let state = AppState(
+        connect: { fake }, defaults: UserDefaults(suiteName: id)!,
+        tagStore: TagStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(id))
+    )
+    state.activityWindow = .all
+    return state
+}
+
+await check("an organization with no cards is still in the owner filter") {
+    let state = memberState(FakeMember(organizations: ["quiet"]))
+    await state.refresh()
+    await MainActor.run { expect(state.filterOptions.contains(.owner(.owner("quiet"))), "\(state.filterOptions)") }
+}
+
+await check("an organization with cards is listed once") {
+    let state = memberState(FakeMember(mine: [pr("one", owner: "org", repo: "x")], organizations: ["org"]))
+    await state.refresh()
+    await MainActor.run { expect(state.otherOwners == ["org"], "\(state.otherOwners)") }
+}
+
+await check("the board still loads when organizations don't") {
+    let state = memberState(FakeMember(mine: [pr("one", owner: "org", repo: "x")], organizations: nil))
+    await state.refresh()
+    await MainActor.run { expect(state.board != nil && state.errorMessage == nil, state.errorMessage ?? "no board") }
+}
+
+await check("organizations stay listed when a later refresh can't get them") {
+    let fake = FakeMember(organizations: ["quiet"])
+    let state = memberState(fake)
+    await state.refresh()
+    fake.organizations = nil
+    await state.refresh()
+    await MainActor.run { expect(state.otherOwners == ["quiet"], "\(state.otherOwners)") }
+}
+
+check("organizations decode, skipping nulls") {
+    let body = #"{"data":{"viewer":{"organizations":{"nodes":[{"login":"northwind"},null]}}}}"#
+    let data = try GraphQL.decode(OrganizationsData.self, from: Data(body.utf8))
+    expect(data.logins == ["northwind"], "\(data.logins)")
+}
+
 await check("hide and undo by key, cycle filters, and the palette runs commands") {
     let defaults = UserDefaults(suiteName: "pigeonhole-checks-\(UUID().uuidString)")!
     let directory = FileManager.default.temporaryDirectory

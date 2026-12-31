@@ -23,6 +23,9 @@ enum Queries {
     }
     """
 
+    /// Apart from `board`, since a token without read:org fails the whole query.
+    static let organizations = "query { viewer { organizations(first: 100) { nodes { login } } } }"
+
     /// Your own and collaborator repos page through here. Org repos come
     /// from `orgRepos`, since the ORGANIZATION_MEMBER affiliation leaves out
     /// most of what membership lets you see.
@@ -227,6 +230,16 @@ struct ReposData: Decodable {
     }
 
     let viewer: Viewer
+}
+
+struct OrganizationsData: Decodable {
+    struct Viewer: Decodable {
+        let organizations: Nodes<Login>
+    }
+
+    let viewer: Viewer
+
+    var logins: [String] { viewer.organizations.items.map(\.login) }
 }
 
 struct OrgReposData: Decodable {

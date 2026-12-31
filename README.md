@@ -18,7 +18,7 @@ there's no token to set up. [Install it](#install).
   requested, unresolved comments, failing CI, or approved and ready to merge.
 - **Reviews tab** for PRs where your review was requested.
 - **Every org at once.** Filter by any mix of owners (yourself and your
-  orgs) and your own tags.
+  orgs, even ones with no cards right now) and your own tags.
 - **Tags** for repos you care about, with a name and color, shown on every
   card. Filter by several at once, or by Untagged. The repo picker lists every repo in
   your account and each of your orgs, searchable and filterable by owner.

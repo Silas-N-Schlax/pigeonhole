@@ -55,6 +55,7 @@ let branches = [
 
 struct SampleGitHub: GitHubClient {
     func fetchBoard() async throws -> Board { board }
+    func fetchOrganizations() async throws -> [String] { ["fieldkit", "juniper", "northwind"] }
 
     func fetchRepos() async throws -> RepoCatalog {
         RepoCatalog(repos: [

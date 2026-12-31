@@ -9,6 +9,8 @@ public protocol GitHubClient: Sendable {
     /// `Branch.key`s of the ones that ever had a PR by `viewer`, however old.
     func fetchPastHeads(of branches: [Branch], viewer: String) async throws -> Set<String>
     func fetchRepos() async throws -> RepoCatalog
+    /// Logins of the organizations you belong to.
+    func fetchOrganizations() async throws -> [String]
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff]
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff]
@@ -41,6 +43,7 @@ public protocol GitHubClient: Sendable {
 
 /// So a fake only has to answer what its check asks for.
 public extension GitHubClient {
+    func fetchOrganizations() async throws -> [String] { [] }
     func fetchPastHeads(of branches: [Branch], viewer: String) async throws -> Set<String> { [] }
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails { throw GitHubError.http(404) }
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] { throw GitHubError.http(404) }
@@ -152,6 +155,11 @@ public struct GitHubAPI: GitHubClient {
             heads.formUnion(data.keys(by: viewer))
         }
         return heads
+    }
+
+    public func fetchOrganizations() async throws -> [String] {
+        let data: OrganizationsData = try await post(Queries.organizations, variables: [:])
+        return data.logins
     }
 
     /// Yours first, then each org's, then repos you've only contributed to.

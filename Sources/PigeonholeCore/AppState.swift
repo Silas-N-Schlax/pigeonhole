@@ -13,6 +13,7 @@ public enum BoardTab: String {
 @Observable
 public final class AppState {
     public private(set) var board: Board?
+    private var organizations: [String] = []
     /// Every branch of yours the last scan found, before any filtering.
     public private(set) var branches: [Branch] = []
     /// Every folder on this Mac with a branch checked out in it.
@@ -220,7 +221,10 @@ public final class AppState {
         async let found = scanCheckouts(folderURLs)
         checkouts = await found
         do {
-            let fetched = try await currentClient().fetchBoard()
+            let client = try await currentClient()
+            async let joined = try? client.fetchOrganizations()
+            let fetched = try await client.fetchBoard()
+            organizations = await joined ?? organizations
             board = fetched
             await show(await scanned)
             lastUpdated = .now
@@ -497,10 +501,10 @@ public final class AppState {
         tags.filter { $0.holds(item.fullRepo) }
     }
 
-    /// Every owner that isn't you, from either tab, so the menu doesn't
-    /// reshuffle when you switch tabs.
+    /// Your organizations, plus every other owner with a card on either tab,
+    /// so the menu doesn't reshuffle as cards come and go.
     public var otherOwners: [String] {
-        let owners = Set((mine + reviews).map(\.owner) + branchesWithoutPRs.map(\.owner))
+        let owners = Set((mine + reviews).map(\.owner) + branchesWithoutPRs.map(\.owner) + organizations)
         return owners.filter { $0.caseInsensitiveCompare(viewer) != .orderedSame }
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }

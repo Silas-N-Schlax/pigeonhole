@@ -177,6 +177,8 @@ public struct PullRequestDetails: Equatable, Sendable {
     public let deletions: Int
     var images = ImageLinks()
     var reviews: [PullRequestReview] = []
+    /// Nil when the fork it came from is gone.
+    var headBranch: HeadBranch?
 
     public init(
         id: String, number: Int, title: String, body: String, url: URL, state: State = .open, isDraft: Bool = false,

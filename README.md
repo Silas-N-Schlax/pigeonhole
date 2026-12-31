@@ -74,7 +74,8 @@ worktree that's on the PR's commit without its branch checked out.
   that bar to fill the screen, and again to go back.
 - **The PR** opens over it too (⌘I), with its description, tables, pictures,
   emoji and all. Each review keeps its line comments under it, with the code
-  they're about. Read, reply, resolve, and merge from the bottom.
+  they're about. Read, reply, resolve, and merge from the bottom. Once it's
+  merged or closed, a button deletes its branch on GitHub or puts it back.
 - **Stacks** are PRs that build on each other. When yours do, one button makes
   them a [GitHub stack](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs).
   The stack runs down the side of the PR: click one, or press [ and ], to move
@@ -118,6 +119,8 @@ A PR with no local copy opens read-only, straight from GitHub.
 ![PRs that could be a stack](docs/screenshots/diff-stack-offer.png)
 
 ![Merging a PR, in the Mailroom theme](docs/screenshots/diff-merge.png)
+
+![A merged PR, with a button to delete its branch](docs/screenshots/diff-delete-branch.png)
 
 ![Stashes](docs/screenshots/diff-stashes.png)
 

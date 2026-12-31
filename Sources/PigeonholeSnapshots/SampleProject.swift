@@ -247,6 +247,8 @@ struct SampleProject {
 struct SampleReview: GitHubClient {
     var isReady = false
     var isDraft = false
+    var isMerged = false
+    var isBranchDeleted = false
     var author = "you"
     var stack: PullRequestStack?
 
@@ -295,6 +297,10 @@ struct SampleReview: GitHubClient {
             threads: isDraft ? [] : isReady ? threads.map { var done = $0; done.isResolved = true; return done } : threads, commitCount: 3, additions: 214, deletions: 12
         )
         if !isDraft { details.reviews = [PullRequestReview(id: "r1", author: priya, date: hours(25), verdict: isReady ? .approved : .changesRequested)] }
+        if isMerged {
+            details.state = .merged
+            details.headBranch = HeadBranch(repository: "web", name: "event-menus", commit: "a", tip: isBranchDeleted ? nil : "a", canChange: true)
+        }
         return details
     }
 }

@@ -220,9 +220,9 @@ func runDiffs() async throws {
     CodeStyle.editorFamilies = await SyntaxHighlighter.shared.fontFamilies
     let pr = board.mine.first { $0.branch == "event-menus" }!
 
-    func open(_ theme: Theme, ready: Bool = false, draft: Bool = false, author: String = "you", stack: PullRequestStack? = nil) async -> (DiffSession, AppState) {
+    func open(_ theme: Theme, ready: Bool = false, draft: Bool = false, merged: Bool = false, branchDeleted: Bool = false, author: String = "you", stack: PullRequestStack? = nil) async -> (DiffSession, AppState) {
         let state = AppState(
-            connect: { SampleReview(isReady: ready, isDraft: draft, author: author, stack: stack) },
+            connect: { SampleReview(isReady: ready, isDraft: draft, isMerged: merged, isBranchDeleted: branchDeleted, author: author, stack: stack) },
             defaults: UserDefaults(suiteName: "pigeonhole-snapshots-\(UUID().uuidString)")!,
             tagStore: TagStore(directory: project.root), scanBranches: { _ in branches },
             scanCheckouts: { _ in [Checkout(directory: project.folder, owner: "northwind", repo: "web", branch: "event-menus", changedFiles: 4)] }
@@ -299,6 +299,13 @@ func runDiffs() async throws {
     await snapshot(light, lightState, to: "diff-merge.png")
     light.perform(.pullRequest)
     await snapshot(light, lightState, to: "diff-mailroom.png")
+
+    for (isDeleted, name) in [(false, "delete"), (true, "restore")] {
+        let (merged, state) = await open(.walnut, ready: true, merged: true, branchDeleted: isDeleted)
+        merged.perform(.pullRequest)
+        await merged.settle()
+        await snapshot(merged, state, to: "diff-\(name)-branch.png")
+    }
 
     for (theme, name) in [(Theme.walnut, "stack"), (.mailroom, "stack-light")] {
         let (stacked, state) = await open(theme, ready: true, stack: SampleStack.stack(isMade: true))

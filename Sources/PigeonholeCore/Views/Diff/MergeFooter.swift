@@ -35,7 +35,9 @@ struct MergeFooter: View {
         let isMerged = pr.state == .merged
         let slot = ready.isReady ? 3 : isMerged ? 6 : pr.state == .closed || pr.checks == .failing || pr.reviewDecision == .changesRequested ? 0 : 2
         return row(symbol: ready.isReady ? "checkmark" : isMerged ? "arrow.triangle.merge" : "minus", slot: slot, title: ready.title, reason: ready.reason) {
-            if ready.isReady { mergeButton(session.mergeMethod.title, hasMenu: pr.methods.count > 1) { session.startMerge() } } else if isMerged {
+            if ready.isReady { mergeButton(session.mergeMethod.title, hasMenu: pr.methods.count > 1) { session.startMerge() } }
+            if let action = session.branchAction { BranchButton(session: session, action: action, name: pr.head) }
+            if isMerged {
                 if session.isStacked, let next = session.stack?.layers.first(where: { $0.state == .open }) {
                     FilledButton(title: "Go to #\(next.number)", height: 34) { session.go(to: next) }
                 } else {
@@ -190,6 +192,19 @@ struct MergeFooter: View {
         .foregroundStyle(theme.accentText)
         .disabled(session.isBusy)
         .fixedSize()
+    }
+}
+
+private struct BranchButton: View {
+    let session: DiffSession
+    let action: HeadBranch.Action
+    let name: String
+
+    var body: some View {
+        FilledButton(title: action == .delete ? "Delete branch" : "Restore branch", height: 34) { Task { await session.changeBranch() } }
+            .fixedSize()
+            .disabled(session.isBusy)
+            .help(action == .delete ? "Deletes \(name) on GitHub and leaves your Mac’s copy alone" : "Puts \(name) back on GitHub")
     }
 }
 

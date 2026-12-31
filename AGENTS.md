@@ -59,8 +59,9 @@ queue, one at a time, then reloads. `DiffKeys` turns key presses into
 `DiffWindows` in the app target owns the windows.
 
 **`GitHubClient`** is the protocol for every call the app makes. `GitHubAPI`
-sends one GraphQL request per refresh (`Queries.board`) and one for the tag
-picker's repo list (`Queries.repos`). `GraphQL.decode` keeps partial data
+sends one GraphQL request per refresh (`Queries.board`), another when there
+are branches with no PR in it, to look for old ones (`Queries.pastHeads`),
+and one for the tag picker's repo list (`Queries.repos`). `GraphQL.decode` keeps partial data
 when GitHub also returns errors, so one SSO-blocked org can't blank the
 board.
 

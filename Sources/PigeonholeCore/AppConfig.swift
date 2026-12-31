@@ -145,8 +145,13 @@ public enum AppConfig {
         public static let mine = "is:pr is:open author:@me archived:false sort:updated-desc"
         public static let reviews = "is:pr is:open review-requested:@me archived:false sort:updated-desc"
         /// Closed and merged PRs, so a branch that already had its PR
-        /// doesn't come back as one that still needs one.
+        /// doesn't come back as one that still needs one. Only the newest
+        /// `pageSize`; branches not among them are looked up by name.
         public static let closed = "is:pr is:closed author:@me archived:false sort:updated-desc"
+        /// Branches looked up in one request.
+        public static let pastBranchesPerPage = 25
+        /// Newest PRs read per branch name, to find one of yours among forks.
+        public static let pastPullsPerBranch = 20
         /// Pages of 100 per repo list in the tag picker, so a huge org can't
         /// stall Settings.
         public static let maxRepoPages = 10

@@ -101,6 +101,9 @@ public final class AppState {
     private let scanBranches: @Sendable ([URL]) async -> [Branch]
     private let scanCheckouts: @Sendable ([URL]) async -> [Checkout]
     private var client: GitHubClient?
+    /// Branches whose PRs the board's query no longer reaches. Kept, since a
+    /// branch that had a PR always will have.
+    private var pastHeads: Set<String> = []
     private let defaults: UserDefaults
     private let tagStore: TagStore
     private var ticker: Task<Void, Never>?
@@ -219,7 +222,7 @@ public final class AppState {
         do {
             let fetched = try await currentClient().fetchBoard()
             board = fetched
-            branches = await scanned
+            await show(await scanned)
             lastUpdated = .now
             now = .now
             errorMessage = nil
@@ -230,8 +233,21 @@ public final class AppState {
 
     public func rescanBranches() async {
         async let found = scanCheckouts(folderURLs)
-        branches = await scanBranches(folderURLs)
+        await show(await scanBranches(folderURLs))
         checkouts = await found
+    }
+
+    /// Looks for old PRs before the branches go up, so a card for one that
+    /// had its PR never flashes by. If that fails the cards still show.
+    private func show(_ scanned: [Branch]) async {
+        if let board {
+            let known = board.heads.union(pastHeads)
+            let unknown = scanned.filter { !$0.isDefault && !known.contains($0.key) }
+            if !unknown.isEmpty, let past = try? await currentClient().fetchPastHeads(of: unknown, viewer: board.viewer) {
+                pastHeads.formUnion(past)
+            }
+        }
+        branches = scanned
     }
 
     /// Counts uncommitted files again, once a diff window has changed some.
@@ -314,7 +330,7 @@ public final class AppState {
 
     /// Waits for the board, since until then every branch looks PR-less.
     private var branchesWithoutPRs: [Branch] {
-        guard let heads = board?.heads else { return [] }
+        guard let heads = board?.heads.union(pastHeads) else { return [] }
         let open = Set(mine.map(\.head))
         return (branches + editedDefaultBranches).filter {
             // An old PR from main says nothing about what's on it now.

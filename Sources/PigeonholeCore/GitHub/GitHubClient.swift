@@ -6,6 +6,8 @@ import PigeonholeDiff
 /// `GitHubAPI` talks to api.github.com; the checks use a fake.
 public protocol GitHubClient: Sendable {
     func fetchBoard() async throws -> Board
+    /// `Branch.key`s of the ones that ever had a PR by `viewer`, however old.
+    func fetchPastHeads(of branches: [Branch], viewer: String) async throws -> Set<String>
     func fetchRepos() async throws -> RepoCatalog
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff]
@@ -36,6 +38,7 @@ public protocol GitHubClient: Sendable {
 
 /// So a fake only has to answer what its check asks for.
 public extension GitHubClient {
+    func fetchPastHeads(of branches: [Branch], viewer: String) async throws -> Set<String> { [] }
     func fetchDetails(owner: String, repo: String, number: Int) async throws -> PullRequestDetails { throw GitHubError.http(404) }
     func fetchDiff(owner: String, repo: String, number: Int) async throws -> [FileDiff] { throw GitHubError.http(404) }
     func fetchDiff(owner: String, repo: String, commit: String) async throws -> [FileDiff] { throw GitHubError.http(404) }
@@ -128,6 +131,22 @@ public struct GitHubAPI: GitHubClient {
             "closed": AppConfig.Search.closed,
         ])
         return data.board
+    }
+
+    public func fetchPastHeads(of branches: [Branch], viewer: String) async throws -> Set<String> {
+        var heads: Set<String> = []
+        for start in stride(from: 0, to: branches.count, by: AppConfig.Search.pastBranchesPerPage) {
+            let page = branches[start...].prefix(AppConfig.Search.pastBranchesPerPage)
+            var variables: [String: Any] = [:]
+            for (index, branch) in page.enumerated() {
+                variables["owner\(index)"] = branch.owner
+                variables["repo\(index)"] = branch.repo
+                variables["name\(index)"] = branch.name
+            }
+            let data: PastHeadsData = try await post(Queries.pastHeads(count: page.count), variables: variables)
+            heads.formUnion(data.keys(by: viewer))
+        }
+        return heads
     }
 
     /// Yours first, then each org's, then repos you've only contributed to.
